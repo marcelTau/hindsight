@@ -1,0 +1,46 @@
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+jobs:
+  repository:
+    name: Repository checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check tracked content and pull request history
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          bash -n scripts/check-repository.sh
+          bash scripts/check-repository.sh ${BASE_SHA:+"$BASE_SHA"}
+      - name: Test privacy checks with synthetic files
+        shell: bash
+        run: |
+          scratch=$(mktemp -d)
+          trap 'rm -rf "$scratch"' EXIT
+          export GIT_INDEX_FILE="$scratch/index"
+          git read-tree HEAD
+          bash scripts/check-repository.sh
+          expect_rejection() {
+            if bash scripts/check-repository.sh >"$scratch/result" 2>&1; then
+              echo "Repository check unexpectedly accepted synthetic input." >&2
+              exit 1
+            fi
+            grep -Fq "$1" "$scratch/result"
+          }
+          git update-index --add --cacheinfo "100644,$(git rev-parse HEAD:README.md),fixture.db"
+          expect_rejection "Unreviewed tracked path"
+          git read-tree HEAD
+          sample=$(printf 'SQLite format %d\0' 3 | git hash-object -w --stdin)
+          git update-index --cacheinfo "100644,$sample,README.md"
+          expect_rejection "Possible private material"

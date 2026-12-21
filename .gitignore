@@ -1,0 +1,12 @@
+# Start closed. Add reviewed source paths here and in the repository check.
+*
+!/.gitignore
+!/README.md
+!/AGENTS.md
+!/CONTRIBUTING.md
+!/.github/
+!/.github/pull_request_template.md
+!/.github/workflows/
+!/.github/workflows/ci.yml
+!/scripts/
+!/scripts/check-repository.sh
