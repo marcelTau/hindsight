@@ -1,0 +1,52 @@
+name: Frontend
+on:
+  pull_request:
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+jobs:
+  frontend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version-file: frontend/.node-version
+          package-manager-cache: false
+      - name: Verify tools and clean install
+        run: |
+          test "$(node --version)" = "v$(cat .node-version)"
+          test "$(npm --version)" = "10.9.9"
+          test -s package-lock.json
+          npm ci --ignore-scripts
+      - run: npm run format
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm run build
+      - run: npm test
+      - name: Verify a mismatched manifest fails without rewriting the lock
+        run: |
+          temp=$(mktemp -d)
+          cp package.json package-lock.json .npmrc "$temp"
+          (
+            cd "$temp"
+            node --input-type=module -e '
+              import fs from "node:fs"
+              const pkg = JSON.parse(fs.readFileSync("package.json"))
+              pkg.dependencies.echarts = "6.0.0"
+              fs.writeFileSync("package.json", JSON.stringify(pkg))
+            '
+            if npm ci --ignore-scripts > check.log 2>&1; then exit 1; fi
+            grep -q 'not satisfy\|in sync' check.log
+          )
+          cmp package-lock.json "$temp/package-lock.json"
+          git diff --exit-code HEAD -- package-lock.json
