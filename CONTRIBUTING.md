@@ -20,3 +20,16 @@ Stage individual paths. Run `git diff --cached --check`, read `git diff --cached
 CI and local development run the same repository check. Expand the reviewed paths with each new source area. The first application PR must add pinned toolchains and lockfiles along with formatting, lint, build and regression tests for the components it introduces. Include a failing regression case for each bug fix where practical.
 
 Keep dependency and tool versions exact. Pin actions by full commit ID. Review upgrades manually and keep automatic updates disabled. Never run unreviewed install hooks or put real data in CI.
+
+## Component ownership
+
+Start separate branches from the current remote default branch. Each implementation owner adds their own read-only CI workflow, pinned tools, locked dependencies and tests alongside the first component change.
+
+| Owner | Source and tests | Configuration and CI |
+| --- | --- | --- |
+| Backend | Rust files directly in `backend/src/` and `backend/tests/`. Numbered migrations such as `backend/migrations/001_init.sql`. | `backend/Cargo.toml`, `backend/Cargo.lock`, `backend/rust-toolchain.toml` and `.github/workflows/backend.yml` |
+| Frontend | Svelte, TypeScript and CSS files directly in `frontend/src/` and `frontend/src/lib/`. TypeScript in `frontend/tests/`. | `frontend/` contains the exact npm manifest, lockfile, index and tool configs listed in `.gitignore`. Use `.github/workflows/frontend.yml`. |
+
+Keep `frontend/.npmrc` limited to `save-exact=true` and `ignore-scripts=true`. Keep credentials outside the checkout. Use safe, invented examples even inside source files and SQL migrations. Never put real settings or records in fixtures.
+
+For a new path or layout, coordinate a shared change to `.gitignore`, `scripts/check-repository.sh` and the synthetic tests in `.github/workflows/ci.yml` first. Do not force-add an ignored path.
