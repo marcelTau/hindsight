@@ -11,6 +11,10 @@
 !/scripts/
 !/scripts/check-repository.sh
 !/scripts/start.sh
+!/Dockerfile
+!/.dockerignore
+!/compose.yaml
+!/.github/workflows/compose.yml
 
 # Backend. Source patterns apply to direct children of these directories.
 !/.github/workflows/backend.yml
