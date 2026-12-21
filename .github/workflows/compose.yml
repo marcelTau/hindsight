@@ -1,0 +1,73 @@
+name: Compose
+on:
+  pull_request:
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+jobs:
+  compose:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      COMPOSE_PROJECT_NAME: journal-ci
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Verify the pinned Compose plugin
+        run: |
+          config="$RUNNER_TEMP/docker"
+          mkdir -p "$config/cli-plugins"
+          plugin="$config/cli-plugins/docker-compose"
+          curl -fsSL --retry 3 https://github.com/docker/compose/releases/download/v5.8.0/docker-compose-linux-x86_64 -o "$plugin"
+          echo "b8840f5008c447f41fce0a57ae3adeab42c89b1eb6e6012524bcabbfb4ffbaf6  $plugin" | sha256sum -c -
+          chmod 755 "$plugin"
+          echo "DOCKER_CONFIG=$config" >> "$GITHUB_ENV"
+      - name: Build and verify local-only publishing
+        run: |
+          docker compose version --short | grep -Ex 'v?5\.8\.0'
+          docker compose config --quiet
+          docker compose up -d --build
+          test "$(docker compose port journal 3000)" = 127.0.0.1:3000
+          docker compose exec -T journal sh -ec '
+            test "$(id -u)" = 10001
+            test ! -e /app/backend
+            test ! -e /app/frontend/src
+            if command -v node || command -v cargo; then exit 1; fi
+          '
+      - name: Verify the UI, persistence and recovery into a fresh volume
+        run: |
+          url=http://127.0.0.1:3000
+          day="$url/api/v1/days/2026-03-23"
+          read_day() {
+            curl -fsS --retry 10 --retry-connrefused --retry-delay 1 "$day"
+          }
+          check_entry() {
+            read_day | jq -e '.note == "Test entry" and .happiness == 8 and .steps.total == 0'
+          }
+          read_day | jq -e '.note == null and .happiness == null and .steps == null'
+          curl -fsS "$url/" | grep -q '/assets/.*\.js'
+          test "$(curl -sS -o /dev/null -w '%{http_code}' -H 'Host: other.invalid' "$url/")" = 403
+          curl -fsS -X PATCH -H 'Content-Type: application/json' \
+            -d '{"note":"Test entry","happiness":8,"steps":0}' "$day" >/dev/null
+          docker compose up -d --force-recreate
+          check_entry
+          docker compose stop journal
+          backup=$(mktemp -d)
+          docker compose cp journal:/data/.local/share/hindsight/. "$backup/"
+          test -s "$backup/journal.sqlite"
+          test ! -e "$backup/journal.sqlite-journal"
+          test ! -e "$backup/journal.sqlite-wal"
+          docker compose -p recovered build
+          docker compose -p recovered run --rm --no-deps -T --entrypoint sh journal -ec '
+            umask 077
+            mkdir -p "$HOME/.local/share"
+            mkdir "$HOME/.local/share/hindsight"
+            cat > "$HOME/.local/share/hindsight/journal.sqlite"
+          ' < "$backup/journal.sqlite"
+          docker compose -p recovered up -d
+          check_entry
+          test -z "$(git status --porcelain --untracked-files=all)"
