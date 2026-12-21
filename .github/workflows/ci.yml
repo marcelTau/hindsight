@@ -44,3 +44,29 @@ jobs:
           sample=$(printf 'SQLite format %d\0' 3 | git hash-object -w --stdin)
           git update-index --cacheinfo "100644,$sample,README.md"
           expect_rejection "Possible private material"
+
+          blob=$(git rev-parse HEAD:README.md)
+          git read-tree HEAD
+          for path in backend/{Cargo.toml,Cargo.lock,rust-toolchain.toml,src/main.rs,tests/api.rs,migrations/001_init.sql} \
+                      frontend/{package.json,package-lock.json,tsconfig.json,index.html,src/App.svelte,src/lib/api.ts,src/app.css,tests/api.test.ts} \
+                      .github/workflows/{backend,frontend}.yml; do
+            if git check-ignore -q --no-index "$path"; then
+              echo "Expected public path is ignored." >&2
+              exit 1
+            fi
+            git update-index --add --cacheinfo "100644,$blob,$path"
+          done
+          policy=$(printf 'save-exact=true\nignore-scripts=true\n' | git hash-object -w --stdin)
+          git update-index --add --cacheinfo "100644,$policy,frontend/.npmrc"
+          bash scripts/check-repository.sh
+          git update-index --cacheinfo "100644,$blob,frontend/.npmrc"
+          expect_rejection "Unexpected npm configuration"
+
+          for path in backend/{.env,data.db,data.db-wal,data.db-shm,src/key.pem,target/main.rs} \
+                      frontend/{habits.json,src/export.json,src/lib/data.csv,src/private/app.ts,node_modules/app.ts,dist/app.js} \
+                      app.log .github/workflows/other.yml; do
+            git check-ignore -q --no-index "$path"
+            git read-tree HEAD
+            git update-index --add --cacheinfo "100644,$blob,$path"
+            expect_rejection "Unreviewed tracked path"
+          done
