@@ -16,7 +16,7 @@
   let complete = $state(false)
   let message = $state('')
   let error = $state('')
-  let title: HTMLHeadingElement
+  let title = $state<HTMLHeadingElement>()
 
   const edit = $derived(entry ? changes(entry, note, rating, steps, complete) : {})
   const dirty = $derived(Object.keys(edit).length > 0)
@@ -58,7 +58,7 @@
         await review(day > '9999-12-25' ? '9999-12-25' : day)
       }
       await tick()
-      if (focus) title.focus()
+      if (focus) title?.focus()
     } catch {
       message = 'Could not open that day. Try again.'
     } finally {
@@ -143,7 +143,7 @@
         <thead><tr><th>Day</th><th>Happiness</th><th>Steps</th><th>Group</th></tr></thead>
         <tbody>
           {#each week.days as row}
-            <tr class:selected={entry?.day === row.day}>
+            <tr class={{ selected: entry?.day === row.day }}>
               <th scope="row">
                 <button class="link" disabled={busy} onclick={() => openDay(row.day)}>
                   {weekday(row.day)} {Number(row.day.slice(-2))}
