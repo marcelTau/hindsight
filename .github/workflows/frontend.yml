@@ -10,7 +10,7 @@ permissions:
 jobs:
   frontend:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: frontend
@@ -22,17 +22,20 @@ jobs:
         with:
           node-version-file: frontend/.node-version
           package-manager-cache: false
-      - name: Verify tools and clean install
+      - name: Build the integrated app with locked dependencies
+        working-directory: .
         run: |
-          test "$(node --version)" = "v$(cat .node-version)"
-          test "$(npm --version)" = "10.9.9"
-          test -s package-lock.json
-          npm ci --ignore-scripts
+          rustup toolchain install 1.96.0 --profile minimal --component rustfmt,clippy --no-self-update
+          bash scripts/start.sh --build-only
       - run: npm run format
       - run: npm run typecheck
       - run: npm run lint
-      - run: npm run build
-      - run: npm test
+      - name: Exercise the browser against a temporary journal
+        run: |
+          npm test
+          git diff --exit-code HEAD -- ../backend/Cargo.lock package-lock.json
+          test -z "$(git status --porcelain --untracked-files=all)"
+          test -z "$(find .. -name '*.sqlite*' -print -quit)"
       - name: Verify a mismatched manifest fails without rewriting the lock
         run: |
           temp=$(mktemp -d)

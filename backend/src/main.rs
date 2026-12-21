@@ -1,9 +1,12 @@
-//! From backend/ run `cargo run --locked`. The API listens at 127.0.0.1:3000.
-//! To back up, stop the server, ensure no hot journal remains and copy
-//! ~/.local/share/hindsight/journal.sqlite to private storage. For restore,
-//! with the server stopped, move the current directory aside, recreate it
-//! with mode 0700, copy the backup to the original filename and restart.
-
+use axum::{
+    Router,
+    body::Bytes,
+    extract::Request,
+    http::{StatusCode, header},
+    middleware::{self, Next},
+    response::Response,
+    routing::get,
+};
 use std::{env, fs, os::unix::fs::DirBuilderExt, path::PathBuf};
 
 fn database_path() -> std::io::Result<PathBuf> {
@@ -32,16 +35,89 @@ fn database_path() -> std::io::Result<PathBuf> {
     Ok(file)
 }
 
+// Read the Vite entry point and its JS and CSS once. Requests never supply
+// filesystem paths, and no other files under the checkout are routed.
+fn frontend(mut app: Router) -> std::io::Result<Router> {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .join("frontend/dist");
+    let read = |name: &str| {
+        let path = root.join(name);
+        if path.canonicalize()? != path || !path.is_file() {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
+        fs::read(path)
+    };
+    let html =
+        String::from_utf8(read("index.html")?).map_err(|_| std::io::ErrorKind::InvalidData)?;
+    for url in html.split('"').filter(|url| url.starts_with("/assets/")) {
+        let name = &url["/assets/".len()..];
+        let (stem, extension) = name
+            .rsplit_once('.')
+            .ok_or(std::io::ErrorKind::InvalidData)?;
+        if !stem
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+        {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        let mime = match extension {
+            "js" => "text/javascript",
+            "css" => "text/css",
+            _ => return Err(std::io::ErrorKind::InvalidData.into()),
+        };
+        let body = Bytes::from(read(&url[1..])?);
+        app = app.route(
+            url,
+            get(move || async move { ([(header::CONTENT_TYPE, mime)], body) }),
+        );
+    }
+    Ok(app.route("/", get(move || async move { axum::response::Html(html) })))
+}
+
+fn port() -> Result<u16, &'static str> {
+    let args: Vec<_> = env::args().skip(1).collect();
+    match args.as_slice() {
+        [] => Ok(3000),
+        [flag, value] if flag == "--port" => value.parse().map_err(|_| "Invalid port"),
+        _ => Err("Usage: hindsight [--port PORT]"),
+    }
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), &'static str> {
+    let port = port()?;
     let path = database_path().map_err(|_| "Cannot prepare local storage")?;
     let pool = hindsight::open(&path)
         .await
         .map_err(|_| "Cannot open journal")?;
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:3000")
+    let app = frontend(hindsight::router(pool)).map_err(|_| "Build frontend/dist before launch")?;
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
         .await
         .map_err(|_| "Cannot bind listener")?;
-    axum::serve(listener, hindsight::router(pool))
+    let address = listener
+        .local_addr()
+        .map_err(|_| "Cannot read listener address")?;
+    let host = address.to_string();
+    let app = app.layer(middleware::from_fn(move |request: Request, next: Next| {
+        let local = request
+            .headers()
+            .get(header::HOST)
+            .is_some_and(|h| h == host.as_str());
+        async move {
+            if !local {
+                return Err(StatusCode::FORBIDDEN);
+            }
+            let mut response: Response = next.run(request).await;
+            response
+                .headers_mut()
+                .insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+            Ok(response)
+        }
+    }));
+    println!("http://{address}");
+    axum::serve(listener, app)
         .await
         .map_err(|_| "Server failed")
 }

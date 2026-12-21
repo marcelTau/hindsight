@@ -6,7 +6,17 @@
   let { journal }: { journal: Journal } = $props()
   let week = $state<Week>()
   let entry = $state<Day>()
-  let start = $state('2026-03-23')
+  const now = new Date()
+  const today = [now.getFullYear(), now.getMonth() + 1, now.getDate()]
+    .map(value => String(value).padStart(2, '0')).join('-')
+  let start = $state(weekStart(today))
+
+  function weekStart(day: string) {
+    const weekday = new Date(day + 'T00:00:00Z').getUTCDay()
+    const monday = shift(day, -((weekday + 6) % 7))
+    return monday > '9999-12-25' ? '9999-12-25' : monday
+  }
+
   let threshold = $state('5000')
   let applied = $state(5000)
   let busy = $state(false)
@@ -55,7 +65,7 @@
     try {
       display(await journal.read(day))
       if (day < start || day > shift(start, 6)) {
-        await review(day > '9999-12-25' ? '9999-12-25' : day)
+        await review(weekStart(day))
       }
       await tick()
       if (focus) title?.focus()
@@ -68,11 +78,16 @@
 
   async function save() {
     if (!entry || !dirty || busy) return
+    // JSON would encode an overflowing number as a request to clear the total.
+    if (Number(steps) > maxSteps) {
+      message = 'Could not save. Maximum daily steps is ' + number(maxSteps) + '.'
+      return
+    }
     busy = true
     message = ''
     try {
       display(await journal.save(entry.day, edit))
-      message = 'Saved for this session.'
+      message = 'Saved.'
       await review()
     } catch {
       message = 'Could not save. Check the values and try again.'
@@ -83,7 +98,7 @@
 
   onMount(async () => {
     await review()
-    await openDay(start, false)
+    await openDay(today, false)
   })
 </script>
 
@@ -92,7 +107,6 @@
     <rect width="32" height="32" rx="9" fill="#165649"/>
     <path d="M6 22h20M8 18a8 8 0 0 1 16 0M12 18a4 4 0 0 1 8 0" fill="none" stroke="#fff9dc" stroke-width="2"/>
   </svg>Hindsight</strong>
-  <small>Demo · Refresh resets your entries</small>
 </header>
 
 <main>
@@ -163,12 +177,12 @@
   <aside>
     <div class="line">
       <h2>Daily entry</h2>
-      <input type="date" aria-label="Choose a day" value={entry?.day ?? start} disabled={busy}
+      <input type="date" aria-label="Choose a day" value={entry?.day ?? today} disabled={busy}
         min="0001-01-01" max="9999-12-31" onchange={event => {
           const input = event.currentTarget
           const day = input.value
           const valid = day && input.validity.valid
-          input.value = entry?.day ?? start
+          input.value = entry?.day ?? today
           if (valid) openDay(day)
         }}/>
     </div>
