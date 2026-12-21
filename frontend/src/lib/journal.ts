@@ -1,4 +1,3 @@
-// Integration boundary. Replace the demo in main.ts with a Journal adapter.
 // Resolve only on successful responses. Keep the server's groups and means.
 // Calendar keys are local dates. UTC arithmetic here only counts calendar days.
 export interface Row {
