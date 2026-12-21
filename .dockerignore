@@ -1,0 +1,18 @@
+# Send only build inputs. Exclude host settings, journals and local builds.
+**
+!backend/Cargo.toml
+!backend/Cargo.lock
+!backend/src/*.rs
+!backend/migrations/*.sql
+!frontend/.node-version
+!frontend/package.json
+!frontend/package-lock.json
+!frontend/index.html
+!frontend/tsconfig.json
+!frontend/vite.config.ts
+!frontend/src/*.svelte
+!frontend/src/*.ts
+!frontend/src/*.css
+!frontend/src/lib/*.svelte
+!frontend/src/lib/*.ts
+!frontend/src/lib/*.css
