@@ -10,6 +10,7 @@
 !/.github/workflows/ci.yml
 !/scripts/
 !/scripts/check-repository.sh
+!/scripts/start.sh
 
 # Backend. Source patterns apply to direct children of these directories.
 !/.github/workflows/backend.yml

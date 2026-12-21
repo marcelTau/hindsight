@@ -7,7 +7,7 @@ public_path() {
     local path="$1" name="${1##*/}"
     case "$path" in
         .gitignore|README.md|AGENTS.md|CONTRIBUTING.md|.github/pull_request_template.md|\
-        .github/workflows/ci.yml|scripts/check-repository.sh|\
+        .github/workflows/ci.yml|scripts/check-repository.sh|scripts/start.sh|\
         .github/workflows/backend.yml|.github/workflows/frontend.yml|\
         backend/Cargo.toml|backend/Cargo.lock|backend/rust-toolchain.toml|\
         frontend/.node-version|frontend/.npmrc|frontend/package.json|frontend/package-lock.json|\
