@@ -2,7 +2,52 @@
 
 Hindsight is a single-user journal for Linux. Record a note, a happiness score from 1 to 10 or a daily step total. The weekly review compares average scores above and below a step threshold. A total equal to the threshold goes into the higher group. A recorded zero counts. Days missing a score or a complete total appear under **Excluded**.
 
-## Start the journal
+## Start with Docker Compose
+
+Use Docker Engine 28 or newer on a trusted Linux host with Compose (tested with 5.8.0). Older engines have a [localhost publishing caveat](https://docs.docker.com/engine/network/port-publishing/). Stop any native instance first. From the repository root, run
+
+```sh
+docker compose up -d --build
+```
+
+Open [http://127.0.0.1:3000](http://127.0.0.1:3000). The first build downloads pinned base images and builds the UI and Rust server. Repeat the command after reviewing an update. Use `docker compose logs journal` to investigate startup problems and `docker compose down` to stop and remove the container.
+
+**Compose starts with its own empty journal.** The default project stores SQLite in the `hindsight_journal-data` volume. Container replacement and ordinary `down` preserve it. **Do not use `down -v` or prune this volume** if you want to keep the entries. Native data stays separate. Changing the Compose project name selects a different volume.
+
+Only the container uses `--container` to accept connections on its bridge interface. Keep the published port on loopback. The app has no authentication. Local programs, Docker administrators and other containers on the same network may reach it. Avoid host networking, shared networks and public exposure. A remote server needs a separate access plan.
+
+### Back up and restore Compose data
+
+Stop writes and copy the entire journal directory to private storage outside Git. Keep the backup path printed below.
+
+```sh
+backup=$(mktemp -d "$HOME/hindsight-backup.XXXXXXXX") &&
+  docker compose stop journal &&
+  docker compose cp journal:/data/.local/share/hindsight/. "$backup/" &&
+  printf '%s\n' "$backup"
+```
+
+For a normal backup, restart with `docker compose start journal`. To test a restore, leave the original stopped. Check the backup contains a nonempty `journal.sqlite` and no SQLite journal or WAL sidecars. If sidecars remain, preserve all files and resolve recovery before using the single database file.
+
+The following commands use a new project named `recovered` and refuse to replace an existing journal directory. Set `backup` to the saved directory if using another shell.
+
+```sh
+test -s "$backup/journal.sqlite" &&
+  test ! -e "$backup/journal.sqlite-journal" &&
+  test ! -e "$backup/journal.sqlite-wal" &&
+  docker compose -p recovered build &&
+  docker compose -p recovered run --rm --no-deps -T --entrypoint sh journal -ec '
+    umask 077
+    mkdir -p "$HOME/.local/share"
+    mkdir "$HOME/.local/share/hindsight"
+    cat > "$HOME/.local/share/hindsight/journal.sqlite"
+  ' < "$backup/journal.sqlite" &&
+  docker compose -p recovered up -d
+```
+
+Check a known day and its comparison. Use `docker compose -p recovered down` followed by `docker compose start journal` to return to the original. Edits to the two copies are independent.
+
+## Start natively
 
 Use a Linux account you trust, a C compiler and linker, Rust and Cargo 1.96.0 (pinned in `backend/rust-toolchain.toml`), Node.js 22.23.4 and npm 10.9.9. From the repository root, run
 
