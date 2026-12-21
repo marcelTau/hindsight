@@ -76,30 +76,36 @@ fn frontend(mut app: Router) -> std::io::Result<Router> {
     Ok(app.route("/", get(move || async move { axum::response::Html(html) })))
 }
 
-fn port() -> Result<u16, &'static str> {
+fn listen_address() -> Result<(&'static str, u16), &'static str> {
     let args: Vec<_> = env::args().skip(1).collect();
     match args.as_slice() {
-        [] => Ok(3000),
-        [flag, value] if flag == "--port" => value.parse().map_err(|_| "Invalid port"),
+        [] => Ok(("127.0.0.1", 3000)),
+        // Docker forwards connections to the container's network interface.
+        // Compose restricts the published host port to loopback.
+        [flag] if flag == "--container" => Ok(("0.0.0.0", 3000)),
+        [flag, value] if flag == "--port" => {
+            Ok(("127.0.0.1", value.parse().map_err(|_| "Invalid port")?))
+        }
         _ => Err("Usage: hindsight [--port PORT]"),
     }
 }
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), &'static str> {
-    let port = port()?;
+    let bind = listen_address()?;
     let path = database_path().map_err(|_| "Cannot prepare local storage")?;
     let pool = hindsight::open(&path)
         .await
         .map_err(|_| "Cannot open journal")?;
     let app = frontend(hindsight::router(pool)).map_err(|_| "Build frontend/dist before launch")?;
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
+    let listener = tokio::net::TcpListener::bind(bind)
         .await
         .map_err(|_| "Cannot bind listener")?;
     let address = listener
         .local_addr()
         .map_err(|_| "Cannot read listener address")?;
-    let host = address.to_string();
+    let host = format!("127.0.0.1:{}", address.port());
+    let url = format!("http://{host}");
     let app = app.layer(middleware::from_fn(move |request: Request, next: Next| {
         let local = request
             .headers()
@@ -116,7 +122,7 @@ async fn main() -> Result<(), &'static str> {
             Ok(response)
         }
     }));
-    println!("http://{address}");
+    println!("{url}");
     axum::serve(listener, app)
         .await
         .map_err(|_| "Server failed")

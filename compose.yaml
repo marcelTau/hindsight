@@ -1,0 +1,15 @@
+name: hindsight
+services:
+  journal:
+    build: .
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - journal-data:/data
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  journal-data:
