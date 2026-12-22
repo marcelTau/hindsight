@@ -10,9 +10,9 @@ Hindsight is a single-user journal for Linux. Record a note, a happiness score f
 
 **Manage questions** lets you create, edit or permanently archive questions separately from saving the entry. **Browse answers** includes archived questions. Each response keeps the wording you picked, even if you correct the answer later. Select a date to open the day.
 
-**Habits** start on the selected date. Choose **Done** or **Skipped** to save a mark immediately. **Clear** restores an unrecorded day. Saving the journal entry leaves habits unchanged. Use **Edit** to rename a habit across all dates or archive it after the selected day. Existing marks remain editable.
+**Habits** start on the selected date. Tick or untick a box in the weekly table to save it immediately. Use the week arrows to backfill earlier dates while keeping the current journal entry open. Select a column heading to open that date. A dash means the habit was inactive. Use **Edit** to rename a habit across all dates or archive it after the selected day. Existing marks remain editable.
 
-**Analytics** shows the selected week. Choose Steps or a habit under **Compare by** and press **Apply**. For a habit, compare average happiness on days marked Done and days explicitly marked Skipped. A missing mark or score excludes the day once. Dates outside the active period appear separately. Archived habits stay available. Select a weekday to edit its entry. After saving, use **Analytics** or browser Back to see updated averages for the same comparison. Bookmark either page to reopen a date or a week and comparison. The URL omits entry contents.
+**Analytics** shows the selected week. Choose Steps or a habit under **Compare by** and press **Apply**. For a habit, compare average happiness on checked and unchecked days. An empty box and an older skip both count as unchecked. Days without a score are excluded. Dates outside the active period appear separately. Archived habits stay available. Select a weekday to edit its entry. After saving, use **Analytics** or browser Back to see updated averages for the same comparison. Bookmark either page to reopen a date or a week and comparison. The URL omits entry contents.
 
 ## Start with Docker Compose
 

@@ -3,14 +3,14 @@ use axum::{
     Json, Router,
     extract::{Path, Query, State, rejection::JsonRejection},
     http::StatusCode,
-    routing::{get, patch, post, put},
+    routing::{get, patch, put},
 };
 use serde_json::{Value, json};
 use sqlx::{Row, SqliteConnection, SqlitePool, sqlite::SqliteRow};
 
 pub(super) fn routes() -> Router<SqlitePool> {
     Router::new()
-        .route("/api/v1/habits", post(create))
+        .route("/api/v1/habits", get(week).post(create))
         .route("/api/v1/habits/{id}", patch(update))
         .route("/api/v1/days/{day}/habits", get(read))
         .route("/api/v1/days/{day}/habits/{id}", put(record))
@@ -141,21 +141,56 @@ async fn read(State(pool): State<SqlitePool>, Path(day): Path<String>) -> Reply 
     list(&mut conn, &day).await
 }
 
+fn requested_week(params: &[(String, String)]) -> Result<Vec<String>, Error> {
+    let [(key, start)] = params else {
+        return Err(invalid("start"));
+    };
+    if key != "start" {
+        return Err(invalid(key));
+    }
+    week_dates(date(start, "start")?)
+}
+
+async fn week(
+    State(pool): State<SqlitePool>,
+    Query(params): Query<Vec<(String, String)>>,
+) -> Reply {
+    let dates = requested_week(&params)?;
+    // Return only habits overlapping this week, even when none of their boxes are checked.
+    let rows = sqlx::query(
+        "SELECT h.*, o.day FROM habits h
+         LEFT JOIN habit_outcomes o ON h.id=o.habit_id AND o.outcome='completed'
+             AND o.day BETWEEN ?1 AND ?2
+         WHERE h.start_day<=?2 AND (h.end_day IS NULL OR h.end_day>=?1)
+         ORDER BY h.id, o.day",
+    )
+    .bind(&dates[0])
+    .bind(&dates[6])
+    .fetch_all(&pool)
+    .await?;
+    let mut habits = Vec::new();
+    for group in rows.chunk_by(|a, b| a.get::<i64, _>("id") == b.get::<i64, _>("id")) {
+        let mut item = definition(&group[0])?;
+        let checked: Vec<String> = group
+            .iter()
+            .filter_map(|row| row.get::<Option<String>, _>("day"))
+            .collect();
+        item["checked"] = json!(checked);
+        habits.push(item);
+    }
+    Ok(Json(json!({"habits":habits})))
+}
+
 async fn compare(
     State(pool): State<SqlitePool>,
     Path(id): Path<String>,
     Query(params): Query<Vec<(String, String)>>,
 ) -> Reply {
     let id = id.parse::<i64>().map_err(|_| invalid("id"))?;
-    let [(key, start)] = params.as_slice() else {
-        return Err(invalid("start"));
-    };
-    if key != "start" {
-        return Err(invalid(key));
-    }
-    let dates = week_dates(date(start, "start")?)?;
+    let dates = requested_week(&params)?;
+    let start = dates[0].clone();
     let mut completed = Group::default();
-    let mut skipped = Group::default();
+    let mut unchecked = Group::default();
     let mut excluded = Vec::new();
     let mut outside = Vec::new();
     let mut days = Vec::new();
@@ -176,29 +211,24 @@ async fn compare(
         let reason = if day < first || last.as_ref().is_some_and(|end| &day > end) {
             outside.push(day.clone());
             Some("outside_period")
-        } else if let (Some(mark), Some(rating)) = (&outcome, score) {
-            match mark.as_str() {
-                "completed" => completed.add(&day, rating),
-                "skipped" => skipped.add(&day, rating),
-                _ => return Err(sqlx::Error::Protocol("Invalid stored outcome".into()).into()),
+        } else if let Some(rating) = score {
+            // Old explicit skips and empty cells both belong to the unchecked group.
+            if outcome.as_deref() == Some("completed") {
+                completed.add(&day, rating);
+            } else {
+                unchecked.add(&day, rating);
             }
             None
         } else {
             excluded.push(day.clone());
-            Some(if score.is_some() {
-                "missing_outcome"
-            } else if outcome.is_some() {
-                "missing_rating"
-            } else {
-                "missing_both"
-            })
+            Some("missing_rating")
         };
-        days.push(json!({"day":day,"happiness":score,"outcome":outcome,"reason":reason}));
+        days.push(json!({"day":day,"happiness":score,"checked":outcome.as_deref()==Some("completed"),"reason":reason}));
     }
     tx.commit().await?;
     Ok(Json(json!({
         "start":start,"habit_id":id,"days":days,
-        "completed":completed.summary(),"skipped":skipped.summary(),
+        "completed":completed.summary(),"unchecked":unchecked.summary(),
         "excluded":{"count":excluded.len(),"dates":excluded},
         "outside":{"count":outside.len(),"dates":outside}
     })))
