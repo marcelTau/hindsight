@@ -102,8 +102,10 @@ thead th { padding-block: 8px; }
   .link { padding: 9px 3px; }
 }
 .daily { display: grid; gap: 28px; grid-template-columns: minmax(0, 1fr); }
+.writing-column, .entry-controls { min-width: 0; display: grid; align-content: start; gap: 8px; }
+.entry-controls .fields { margin-top: 0; }
 @media (min-width: 800px) {
-  .daily { grid-template-columns: minmax(0, 4fr) minmax(0, 5fr); }
+  .daily > form > fieldset { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 28px; }
 }
 .threshold select { max-width: min(100%, 24rem); }
 h2 { overflow-wrap: anywhere; }

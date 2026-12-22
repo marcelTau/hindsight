@@ -2,8 +2,9 @@
   import { onMount, tick } from 'svelte'
   import { request } from './live.ts'
 
-  import type { Definition, Outcome } from './journal.ts'
-  type Habit = Definition & { active: boolean, outcome: Outcome }
+  import { label, shift, type Definition } from './journal.ts'
+  import { weekStart } from './navigation.ts'
+  type Habit = Definition & { checked: string[] }
   type List = { habits: Habit[] }
   type Draft = { id?: number, name: string }
 
@@ -15,13 +16,19 @@
   let draft = $state<Draft>()
   let input = $state<HTMLInputElement>()
   let error = $state('')
-  const path = $derived('days/' + day + '/habits')
+  let start = $state('')
+  let saving = $state<string[]>([])
+  const dates = $derived(start ? Array.from({ length: 7 }, (_, i) => shift(start, i)) : [])
+  const here = $derived(dates.includes(day))
+  const short = (date: string) => label(date, { day: 'numeric', month: 'short' })
   const current = $derived(habits?.find(item => item.id === draft?.id))
 
-  async function load() {
+  async function load(monday: string) {
+    habits = undefined
+    start = monday
     error = ''
     try {
-      habits = (await request<List>(path)).habits.filter(item => item.active)
+      habits = (await request<List>('habits?start=' + start)).habits
     } catch {
       error = 'Could not load habits.'
     }
@@ -29,7 +36,7 @@
 
   onMount(() => {
     draft = drafts.get(day)
-    load()
+    load(weekStart(day))
   })
 
   async function edit(item?: Habit) {
@@ -59,15 +66,32 @@
     }
   }
 
-  function record(id: number, outcome: Outcome) {
-    write(async () => {
-      const result = await request<List>(path + '/' + id, {
+  // Backfilling several cells can overlap. Apply each result only to its own box.
+  async function record(item: Habit, date: string, checked: boolean) {
+    if (!saving.length) {
+      begin()
+      error = ''
+    }
+    const key = item.id + '/' + date
+    saving.push(key)
+    function mark(value: boolean) {
+      if (value) item.checked.push(date)
+      else item.checked = item.checked.filter(d => d !== date)
+    }
+    mark(checked)
+    try {
+      await request('days/' + date + '/habits/' + item.id, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ outcome }),
+        body: JSON.stringify({ outcome: checked ? 'completed' : null }),
       })
-      habits = result.habits.filter(item => item.active)
-    }, 'Could not save this mark. Try again.')
+    } catch {
+      mark(!checked)
+      error = 'Could not save ' + item.name + ' for ' + short(date) + '. Try again.'
+    } finally {
+      saving = saving.filter(value => value !== key)
+      if (!saving.length) finish()
+    }
   }
 
   function saveName({ id, name }: Draft) {
@@ -80,7 +104,7 @@
       if (id) {
         habits = habits?.map(item => item.id === id ? { ...item, ...saved } : item)
       } else {
-        habits?.push({ ...saved, active: true, outcome: null })
+        habits?.push({ ...saved, checked: [] })
       }
       cancel()
     }, 'Could not save the habit. Check the name and try again.')
@@ -103,8 +127,21 @@
 <section aria-label="Habits">
   <div class="line">
     <h2>Habits</h2>
+    {#if start}
+      <div class="range">
+        <button aria-label="Previous habit week" disabled={busy || !habits || !!draft || start < '0001-01-08'}
+          onclick={() => load(shift(start, -7))}>‹</button>
+        <span aria-live="polite">{short(start)} – {short(dates[6])} {dates[6].slice(0, 4)}</span>
+        <button aria-label="Next habit week" disabled={busy || !habits || !!draft || start > '9999-12-18'}
+          onclick={() => load(shift(start, 7))}>›</button>
+      </div>
+    {/if}
     {#if habits && !draft}
-      <button disabled={busy} onclick={() => edit()}>Add habit</button>
+      {#if here}
+        <button disabled={busy} onclick={() => edit()}>Add habit</button>
+      {:else}
+        <button disabled={busy} onclick={() => load(weekStart(day))}>Back to {short(day)}</button>
+      {/if}
     {/if}
   </div>
   {#if habits}
@@ -116,7 +153,7 @@
           <div class="actions">
             <button disabled={!draft.name.trim()}>{draft.id ? 'Rename' : 'Create'}</button>
             <button type="button" class="link" onclick={cancel}>Cancel</button>
-            {#if current && !current.end_day}
+            {#if current && !current.end_day && current.start_day <= day}
               <button type="button" class="link" disabled={draft.name !== current.name}
                 onclick={() => archive(current)}>Archive</button>
             {/if}
@@ -125,43 +162,92 @@
       </form>
     {/if}
     {#if !habits.length && !draft}
-      <p>No habits for this date. Add one to start here.</p>
+      <p>No habits for this week.{here ? ' Add one to start here.' : ''}</p>
     {:else if habits.length}
-      <small>Marks save immediately. Clear returns to unrecorded.</small>
+      <table aria-label="Weekly habits">
+        <thead>
+          <tr>
+            <th scope="col">Habit</th>
+            {#each dates as date}
+              <th scope="col" class={{ selected: date === day }}>
+                <a href="#track/{date}" aria-current={date === day ? 'date' : undefined}
+                  aria-label={'Open ' + date}>
+                  {label(date, { weekday: 'short' })}<span>{Number(date.slice(-2))}</span>
+                </a>
+              </th>
+            {/each}
+          </tr>
+        </thead>
+        <tbody>
+          {#each habits as item (item.id)}
+            <tr>
+              <th scope="row">
+                <div class="line">
+                  <span>{item.name}</span>
+                  {#if here && !draft}
+                    <button class="link" disabled={busy} onclick={() => edit(item)}>Edit</button>
+                  {/if}
+                </div>
+                {#if item.end_day}<small>Last day · {item.end_day}</small>{/if}
+              </th>
+              {#each dates as date}
+                <td class={{ selected: date === day }}>
+                  {#if date < item.start_day || (item.end_day && date > item.end_day)}
+                    <span title="Outside active period">—</span>
+                  {:else}
+                    <label>
+                      <input type="checkbox" aria-label={item.name + ', ' + date}
+                        checked={item.checked.includes(date)}
+                        disabled={saving.includes(item.id + '/' + date) || (busy && !saving.length)}
+                        onchange={event => record(item, date, event.currentTarget.checked)}/>
+                    </label>
+                  {/if}
+                </td>
+              {/each}
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+      <small>{saving.length ? 'Saving…' : 'Checks save automatically. Select a date to open its entry.'}</small>
     {/if}
-    {#each habits as item (item.id)}
-      <fieldset disabled={busy} aria-label={item.name}>
-        <div class="line">
-          <span>{item.name}</span>
-          {#if !draft}
-            <button class="link" onclick={() => edit(item)}>Edit</button>
-          {/if}
-        </div>
-        {#if item.end_day}<small>Last day · {item.end_day}</small>{/if}
-        <div class="actions">
-          <button aria-pressed={item.outcome === 'completed'} onclick={() => record(item.id, 'completed')}>Done</button>
-          <button class="skip" aria-pressed={item.outcome === 'skipped'} onclick={() => record(item.id, 'skipped')}>Skipped</button>
-          {#if item.outcome}
-            <button class="link" onclick={() => record(item.id, null)}>Clear</button>
-          {:else}
-            <small>Unrecorded</small>
-          {/if}
-        </div>
-      </fieldset>
-    {/each}
   {:else if !error}
     <p>Loading habits…</p>
   {/if}
   {#if error}
-    <p role="alert">{error} {#if !habits}<button onclick={load}>Retry</button>{/if}</p>
+    <p role="alert">{error} {#if !habits}<button onclick={() => load(start)}>Retry</button>{/if}</p>
   {/if}
 </section>
 
 <style>
   fieldset { border-top: var(--rule); padding-top: 10px; margin-top: 12px; }
   form { margin-bottom: 12px; }
-  span { font-weight: 600; overflow-wrap: anywhere; flex: 1; }
   .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-  [aria-pressed=true] { color: white; background: var(--green); }
-  .skip[aria-pressed=true] { background: #884818; }
+  section { min-width: 0; }
+  .range span { text-align: center; font-weight: 600; }
+  table { table-layout: fixed; margin: 12px 0 6px; }
+  th, td { padding: 0; text-align: center; }
+  thead th { background: #f5f7f3; font-size: .82rem; color: #54645f; }
+  th:first-child { width: 30%; padding: 6px 12px; text-align: left; overflow-wrap: anywhere; }
+  th small { display: block; font-weight: normal; }
+  th a { display: block; padding: 7px 0; text-decoration: none; color: inherit; }
+  th a span { display: block; font-size: 1rem; color: #233832; }
+  th.selected { background: var(--green); color: white; }
+  .selected a span { color: white; }
+  td.selected { background: #e9f4ed; }
+  td span { color: #92a19a; }
+  td label { display: grid; place-items: center; min-height: 44px; cursor: pointer; }
+  td label:hover, th a:hover { background: #16564912; }
+  input[type=checkbox] {
+    width: 21px; height: 21px; padding: 0; margin: 0;
+    accent-color: var(--green); cursor: pointer;
+  }
+  td input:disabled { opacity: .6; }
+  [role=alert] { overflow-wrap: anywhere; }
+  @media (max-width: 650px) {
+    table, thead, tbody { display: block; }
+    tr { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); }
+    thead th:first-child { display: none; }
+    tbody th:first-child { grid-column: 1 / -1; width: auto; padding: 4px 0 0; border: 0; }
+    .range { order: 1; width: 100%; justify-content: space-between; }
+  }
 </style>

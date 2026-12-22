@@ -2,7 +2,7 @@
   import { onMount, tick } from 'svelte'
   import { route, weekStart } from './lib/navigation.ts'
   import { request } from './lib/live.ts'
-  import type { Definition, HabitWeek, Outcome } from './lib/journal.ts'
+  import type { Definition, HabitWeek } from './lib/journal.ts'
   import WritingFields from './lib/WritingFields.svelte'
   import { writingChanges, type Writing } from './lib/journal.ts'
   import Habits from './lib/Habits.svelte'
@@ -15,9 +15,7 @@
   let habit = $state<number>()
   let choice = $state(0)
   const reasons = {
-    missing_outcome: 'No outcome',
     missing_rating: 'No rating',
-    missing_both: 'No outcome or rating',
     outside_period: 'Outside active period',
   }
   let entry = $state<Day>()
@@ -56,11 +54,9 @@
   const date = (day: string) => label(day, { day: 'numeric', month: 'short', year: 'numeric' })
   const number = (value: number) => value.toLocaleString('en-GB')
 
-  const outcomeName = (value: Outcome) => value === 'completed' ? 'Done' : value === 'skipped' ? 'Skipped' : '—'
-
   function groups(review: Week | HabitWeek) {
     return 'completed' in review
-      ? [['Done', review.completed], ['Skipped', review.skipped],
+      ? [['Checked', review.completed], ['Unchecked', review.unchecked],
         ['Excluded', review.excluded], ['Outside period', review.outside]] as const
       : [['≥ ' + number(applied), review.at_or_above], ['< ' + number(applied), review.below],
         ['Excluded', review.excluded]] as const
@@ -225,7 +221,7 @@
         {#if !busy && !habits}
           <small>Could not load habits. <button type="button" class="link" onclick={() => navigate()}>Retry</button></small>
         {:else if habits?.length === 0}
-          <small>Add a habit in Track to compare Done and Skipped days.</small>
+          <small>Add a habit in Track to compare checked and unchecked days.</small>
         {/if}
       </form>
 
@@ -254,7 +250,7 @@
         </div>
 
         {#if 'completed' in week}
-          <small>Scores range from 1 to 10. Only days marked Done or Skipped with a rating count.
+          <small>Scores range from 1 to 10. Only rated days in the active period count. Unchecked includes days you left blank.
             A dash means no average. Open a date to review the entry.</small>
         {:else}
           <Chart days={week.days}/>
@@ -270,8 +266,8 @@
                   </button>
                 </th>
                 <td>{row.happiness ?? '—'}</td>
-                {#if 'outcome' in row}
-                  <td>{outcomeName(row.outcome)}</td>
+                {#if 'checked' in row}
+                  <td>{row.reason === 'outside_period' ? '—' : row.checked ? 'Checked' : 'Unchecked'}</td>
                   <td>{row.reason ? reasons[row.reason] : 'Included'}</td>
                 {:else if 'at_or_above' in week}
                   <td>{row.steps === null ? '—' : number(row.steps)}</td>
@@ -305,33 +301,37 @@
           {/key}
           <form onsubmit={event => { event.preventDefault(); save() }} oninput={() => message = ''}>
             <fieldset disabled={busy}>
-              <label for="note">Note</label>
-              <textarea id="note" rows="6" placeholder="What stood out today?" bind:value={note}></textarea>
-              {#key entry}
-                <WritingFields {entry} bind:writing bind:question changed={() => message = ''}
-                  begin={() => marking = busy = true} {finish}/>
-              {/key}
-              <div class="fields">
-                <div>
-                  <label for="rating">Happiness <small>1 to 10</small></label>
-                  <select id="rating" bind:value={rating}>
-                    <option value="">No score</option>
-                    {#each Array.from({ length: 10 }, (_, i) => String(i + 1)) as score}
-                      <option value={score}>{score}</option>
-                    {/each}
-                  </select>
-                </div>
-                <div>
-                  <label for="steps">Daily steps</label>
-                  <input id="steps" inputmode="numeric" pattern="[0-9]+" title="Use a whole number"
-                    placeholder="No total" bind:value={steps}/>
-                </div>
+              <div class="writing-column">
+                <label for="note">Note</label>
+                <textarea id="note" rows="6" placeholder="What stood out today?" bind:value={note}></textarea>
+                {#key entry}
+                  <WritingFields {entry} bind:writing bind:question changed={() => message = ''}
+                    begin={() => marking = busy = true} {finish}/>
+                {/key}
               </div>
-              {#if entry.steps && !entry.steps.complete}
-                <label><input type="checkbox" bind:checked={complete}/> Confirm partial total</label>
-              {/if}
-              <small>Leave any field blank. A recorded zero counts.</small>
-              <button class="save" disabled={!dirty}>Save entry</button>
+              <div class="entry-controls">
+                <div class="fields">
+                  <div>
+                    <label for="rating">Happiness <small>1 to 10</small></label>
+                    <select id="rating" bind:value={rating}>
+                      <option value="">No score</option>
+                      {#each Array.from({ length: 10 }, (_, i) => String(i + 1)) as score}
+                        <option value={score}>{score}</option>
+                      {/each}
+                    </select>
+                  </div>
+                  <div>
+                    <label for="steps">Daily steps</label>
+                    <input id="steps" inputmode="numeric" pattern="[0-9]+" title="Use a whole number"
+                      placeholder="No total" bind:value={steps}/>
+                  </div>
+                </div>
+                {#if entry.steps && !entry.steps.complete}
+                  <label><input type="checkbox" bind:checked={complete}/> Confirm partial total</label>
+                {/if}
+                <small>Leave any field blank. A recorded zero counts.</small>
+                <button class="save" disabled={!dirty}>Save entry</button>
+              </div>
             </fieldset>
           </form>
         </div>
