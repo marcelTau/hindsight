@@ -1,3 +1,5 @@
+mod habits;
+
 use axum::{
     Json, Router,
     extract::{Path, Query, State, rejection::JsonRejection},
@@ -23,17 +25,18 @@ pub async fn open(file: &std::path::Path) -> Result<SqlitePool, sqlx::Error> {
         )
         .await?;
     let mut tx = pool.begin().await?;
-    match sqlx::query_scalar::<_, i64>("PRAGMA user_version")
+    let migrations = [
+        include_str!("../migrations/001_init.sql"),
+        include_str!("../migrations/002_habits.sql"),
+    ];
+    let version = sqlx::query_scalar::<_, i64>("PRAGMA user_version")
         .fetch_one(&mut *tx)
-        .await?
-    {
-        0 => {
-            sqlx::raw_sql(include_str!("../migrations/001_init.sql"))
-                .execute(&mut *tx)
-                .await?;
-        }
-        1 => (),
-        _ => return Err(sqlx::Error::Protocol("Unsupported journal version".into())),
+        .await?;
+    if !(0..=migrations.len() as i64).contains(&version) {
+        return Err(sqlx::Error::Protocol("Unsupported journal version".into()));
+    }
+    for migration in &migrations[version as usize..] {
+        sqlx::raw_sql(migration).execute(&mut *tx).await?;
     }
     tx.commit().await?;
     Ok(pool)
@@ -41,6 +44,7 @@ pub async fn open(file: &std::path::Path) -> Result<SqlitePool, sqlx::Error> {
 
 pub fn router(pool: SqlitePool) -> Router {
     Router::new()
+        .merge(habits::routes())
         .route("/api/v1/days/{day}", get(read).patch(edit))
         .route("/api/v1/comparisons/steps", get(compare))
         .with_state(pool)
