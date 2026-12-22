@@ -6,9 +6,41 @@ export interface Row {
   steps: number | null
 }
 
-export type Edit = Partial<Omit<Row, 'day'> & { note: string | null }>
+export type Reflection = { id: number, wording: string, answer: string }
+export type Writing = { tags: string[], reflections: Reflection[], tag: string }
+type ResponseEdit = Reflection | { id: number, answer: null }
+export type Edit = Partial<Omit<Row, 'day'> & {
+  note: string | null
+  tags: string[]
+  reflections: ResponseEdit[]
+}>
 
-export interface Day extends Omit<Row, 'steps'> {
+export function withTag(tags: string[], input: string) {
+  const name = input.trim()
+  if (!name || tags.some(tag => tag.toLowerCase() === name.toLowerCase())) return tags
+  return [...tags, name]
+}
+
+export function writingChanges(day: Day, draft: Writing): Edit {
+  const edit: Edit = {}
+  const tags = withTag(draft.tags, draft.tag)
+  if (tags.length !== day.tags.length || tags.some(tag => !day.tags.includes(tag))) edit.tags = tags
+  const responses: ResponseEdit[] = []
+  for (const saved of day.reflections) {
+    if (!draft.reflections.some(item => item.id === saved.id && item.answer.trim())) {
+      responses.push({ id: saved.id, answer: null })
+    }
+  }
+  for (const item of draft.reflections) {
+    if (item.answer.trim() && !day.reflections.some(old => old.id === item.id && old.answer === item.answer)) {
+      responses.push(item)
+    }
+  }
+  if (responses.length) edit.reflections = responses
+  return edit
+}
+
+export interface Day extends Omit<Row, 'steps'>, Omit<Writing, 'tag'> {
   note: string | null
   steps: null | {
     total: number

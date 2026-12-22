@@ -26,14 +26,14 @@ export function demo(): Journal {
   samples.forEach(([steps, happiness], index) => {
     const day = shift(start, index)
     const note = index === 0 ? 'Finished a puzzle.' : null
-    records.set(day, { day, note, happiness, steps: steps === null ? null : manual(steps) })
+    records.set(day, { day, tags: [], reflections: [], note, happiness, steps: steps === null ? null : manual(steps) })
   })
 
   function get(day: string): Day {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || day < '0001-01-01' || shift(day, 0) !== day) {
       throw Error('Invalid date')
     }
-    return structuredClone(records.get(day) ?? { day, note: null, happiness: null, steps: null })
+    return structuredClone(records.get(day) ?? { day, tags: [], reflections: [], note: null, happiness: null, steps: null })
   }
 
   return {
@@ -52,6 +52,11 @@ export function demo(): Journal {
         result.steps = edit.steps === null ? null : manual(edit.steps)
       }
       if (edit.note !== undefined) result.note = edit.note?.trim() || null
+      if (edit.tags) result.tags = [...edit.tags]
+      for (const item of edit.reflections ?? []) {
+        result.reflections = result.reflections.filter(old => old.id !== item.id)
+        if (item.answer !== null) result.reflections.push({ ...item })
+      }
       records.set(day, result)
       return get(day)
     },

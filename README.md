@@ -4,6 +4,12 @@ Hindsight is a single-user journal for Linux. Record a note, a happiness score f
 
 **Track** opens on today’s local date. Choose a date to revisit a day. Drafts stay in this tab while you switch days or pages. Choose **Save entry** and wait for **Saved.** before refreshing or closing the tab. If a save fails, keep the page open and retry with the server running.
 
+**Tags** are reusable across dates. Type a tag or choose a suggestion and press **Add tag**. **Save entry** also includes the tag still in the field. Removing a tag from one day keeps it available for reuse.
+
+**Add a reflection** shows optional questions. Pick any number and save an answer on its own or alongside your notes. Clear an answer or choose **Remove answer**, then save the entry to remove it. An unanswered question says nothing about your mood.
+
+**Manage questions** lets you create, edit or permanently archive questions separately from saving the entry. **Browse answers** includes archived questions. Each response keeps the wording you picked, even if you correct the answer later. Select a date to open the day.
+
 **Habits** start on the selected date. Choose **Done** or **Skipped** to save a mark immediately. **Clear** restores an unrecorded day. Saving the journal entry leaves habits unchanged. Use **Edit** to rename a habit across all dates or archive it after the selected day. Existing marks remain editable.
 
 **Analytics** shows the selected week. Choose Steps or a habit under **Compare by** and press **Apply**. For a habit, compare average happiness on days marked Done and days explicitly marked Skipped. A missing mark or score excludes the day once. Dates outside the active period appear separately. Archived habits stay available. Select a weekday to edit its entry. After saving, use **Analytics** or browser Back to see updated averages for the same comparison. Bookmark either page to reopen a date or a week and comparison. The URL omits entry contents.

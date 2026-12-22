@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { changes, shift } from '../src/lib/journal.ts'
+import { changes, shift, writingChanges, withTag } from '../src/lib/journal.ts'
 import { demo } from '../src/lib/demo.ts'
 
 const start = '2026-03-23'
@@ -36,4 +36,20 @@ test('atomic errors, isolated corrections and clears', async () => {
   assert.equal((await client.compare(start, 5000)).below.mean, 7)
   await client.save(wed, { steps: null })
   assert.equal((await client.read(wed)).steps, null)
+})
+
+test('writing patches omit unselected prompts and unchanged answers', async () => {
+  const client = demo()
+  const first = { id: 1, wording: 'Which colour?', answer: 'Green' }
+  const second = { id: 2, wording: 'Which shape?', answer: 'Circle' }
+  const day = await client.save(start, { reflections: [first, second], tags: ['Tile'] })
+  assert.deepEqual(withTag(day.tags, ' tile '), ['Tile'])
+  assert.deepEqual(withTag(day.tags, '  '), ['Tile'])
+  const empty = { id: 3, wording: 'Which size?', answer: ' ' }
+  assert.deepEqual(writingChanges(day, { ...day, tag: '', reflections: [first, second, empty] }), {})
+  const edit = writingChanges(day, { tag: ' Round ', tags: [], reflections: [second] })
+  assert.deepEqual(edit, { tags: ['Round'], reflections: [{ id: 1, answer: null }] })
+  const saved = await client.save(start, edit)
+  assert.deepEqual(saved.reflections, [second])
+  assert.equal(saved.note, day.note)
 })
