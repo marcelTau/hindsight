@@ -297,7 +297,55 @@ async fn validate_habits_and_distinguish_inactive_dates() {
 }
 
 #[tokio::test]
-async fn compare_habit_only_when_rated_and_recorded_in_its_active_period() {
+async fn weekly_grid_includes_only_overlapping_habits_and_checked_dates() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = router(open(&dir.path().join("test.sqlite")).await.unwrap());
+    let week = "/api/v1/habits?start=2026-03-23";
+    assert_eq!(get(&app, week).await["habits"], json!([]));
+    create(&app, "Crane").await;
+    create(&app, "Boat").await;
+    send(
+        &app,
+        "POST",
+        HABITS,
+        r#"{"name":"Kite","start_day":"2026-03-30"}"#,
+        200,
+    )
+    .await;
+    send(&app, "PUT", &format!("{LIST}/1"), DONE, 200).await;
+    send(&app, "PUT", "/api/v1/days/2026-03-24/habits/1", DONE, 200).await;
+    patch(&app, FIRST, json!({"end_day":"2026-03-24"})).await;
+    send(
+        &app,
+        "PUT",
+        "/api/v1/days/2026-03-29/habits/2",
+        r#"{"outcome":"skipped"}"#,
+        200,
+    )
+    .await;
+    send(&app, "PUT", "/api/v1/days/2026-03-30/habits/2", DONE, 200).await;
+    let grid = get(&app, week).await;
+    assert_eq!(
+        grid["habits"],
+        json!([
+            {"id":1,"name":"Crane","start_day":"2026-03-23","end_day":"2026-03-24","checked":["2026-03-23","2026-03-24"]},
+            {"id":2,"name":"Boat","start_day":"2026-03-23","end_day":null,"checked":[]}
+        ])
+    );
+    send(&app, "PUT", &format!("{LIST}/1"), CLEAR, 200).await;
+    assert_eq!(
+        get(&app, week).await["habits"][0]["checked"],
+        json!(["2026-03-24"])
+    );
+    let next = get(&app, &week.replace("-23", "-30")).await;
+    assert_eq!(next["habits"][0]["checked"], json!(["2026-03-30"]));
+    assert_eq!(next["habits"][1]["name"], "Kite");
+    request(&app, HABITS, None, 422).await;
+    request(&app, "/api/v1/habits?start=9999-12-26", None, 422).await;
+}
+
+#[tokio::test]
+async fn compare_checked_and_unchecked_rated_days_in_active_period() {
     let dir = tempfile::tempdir().unwrap();
     let app = router(open(&dir.path().join("test.sqlite")).await.unwrap());
     let url = "/api/v1/comparisons/habits/1?start=2026-03-23";
@@ -306,7 +354,7 @@ async fn compare_habit_only_when_rated_and_recorded_in_its_active_period() {
     create(&app, "Draw a circle").await;
     let empty = get(&app, url).await;
     let no_scores = json!({"count":0,"dates":[],"mean":null});
-    assert_eq!(empty["skipped"], no_scores);
+    assert_eq!(empty["unchecked"], no_scores);
     assert_eq!(empty["completed"], no_scores);
     assert_eq!(empty["excluded"]["count"], 7);
 
@@ -341,33 +389,33 @@ async fn compare_habit_only_when_rated_and_recorded_in_its_active_period() {
         json!({"count":2,"dates":["2026-03-23","2026-03-24"],"mean":7.0})
     );
     assert_eq!(
-        week["skipped"],
-        json!({"count":2,"dates":["2026-03-25","2026-03-26"],"mean":5.0})
+        week["unchecked"],
+        json!({"count":3,"dates":["2026-03-25","2026-03-26","2026-03-27"],"mean":6.3})
     );
     assert_eq!(
         week["excluded"],
-        json!({"count":3,"dates":["2026-03-27","2026-03-28","2026-03-29"]})
+        json!({"count":2,"dates":["2026-03-28","2026-03-29"]})
     );
     assert_eq!(week["outside"]["count"], 0);
-    assert_eq!(week["days"][4]["reason"], "missing_outcome");
+    assert_eq!(week["days"][4]["reason"], Value::Null);
     assert_eq!(week["days"][5]["reason"], "missing_rating");
-    assert_eq!(week["days"][6]["reason"], "missing_both");
+    assert_eq!(week["days"][6]["reason"], "missing_rating");
     assert_eq!(
         week["days"][2],
-        json!({"day":"2026-03-25","outcome":"skipped","happiness":4,"reason":null})
+        json!({"day":"2026-03-25","checked":false,"happiness":4,"reason":null})
     );
 
     patch(&app, FIRST, json!({"end_day":"2026-03-28"})).await;
     patch(&app, "/api/v1/days/2026-03-25", json!({"happiness":8})).await;
     let updated = get(&app, url).await;
-    assert_eq!(updated["skipped"]["mean"], 7.0);
-    assert_eq!(updated["skipped"]["dates"], week["skipped"]["dates"]);
+    assert_eq!(updated["unchecked"]["mean"], 7.7);
+    assert_eq!(updated["unchecked"]["dates"], week["unchecked"]["dates"]);
     assert_eq!(
         updated["outside"],
         json!({"count":1,"dates":["2026-03-29"]})
     );
     assert_eq!(updated["days"][6]["reason"], "outside_period");
-    assert_eq!(updated["excluded"]["count"], 2);
+    assert_eq!(updated["excluded"]["count"], 1);
     let earlier = get(&app, &url.replace("-23", "-21")).await;
     assert_eq!(earlier["outside"]["count"], 2);
     assert_eq!(earlier["completed"], week["completed"]);
