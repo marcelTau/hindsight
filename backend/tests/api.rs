@@ -11,11 +11,22 @@ const WEEK: &str = "/api/v1/comparisons/steps?start=2026-03-23&threshold=5000";
 const DAY: &str = "/api/v1/days/2026-03-23";
 
 async fn request(app: &Router, path: &str, body: Option<&str>, status: u16) -> Value {
+    send(
+        app,
+        if body.is_some() { "PATCH" } else { "GET" },
+        path,
+        body.unwrap_or_default(),
+        status,
+    )
+    .await
+}
+
+async fn send(app: &Router, method: &str, path: &str, body: &str, status: u16) -> Value {
     let req = Request::builder()
-        .method(if body.is_some() { "PATCH" } else { "GET" })
+        .method(method)
         .uri(path)
         .header("content-type", "application/json")
-        .body(Body::from(body.unwrap_or_default().to_owned()))
+        .body(Body::from(body.to_owned()))
         .unwrap();
     let response = app.clone().oneshot(req).await.unwrap();
     assert_eq!(response.status(), status);
@@ -146,4 +157,145 @@ async fn validate_before_writing_and_preserve_partial_readings() {
         patch(&app, DAY, json!({"steps":null,"note":" ","happiness":null})).await,
         blank
     );
+}
+
+const HABITS: &str = "/api/v1/habits";
+const FIRST: &str = "/api/v1/habits/1";
+const LIST: &str = "/api/v1/days/2026-03-23/habits";
+const DONE: &str = r#"{"outcome":"completed"}"#;
+const CLEAR: &str = r#"{"outcome":null}"#;
+
+async fn create(app: &Router, name: &str) -> Value {
+    let body = json!({"name":name,"start_day":"2026-03-23"});
+    send(app, "POST", HABITS, &body.to_string(), 200).await
+}
+
+#[tokio::test]
+async fn migrate_populated_journal_and_restore_archived_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("test.sqlite");
+    let backup = dir.path().join("copy.sqlite");
+    let old = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(&file)
+            .create_if_missing(true),
+    )
+    .await
+    .unwrap();
+    sqlx::raw_sql(include_str!("../migrations/001_init.sql"))
+        .execute(&old)
+        .await
+        .unwrap();
+    let before = patch(
+        &router(old.clone()),
+        DAY,
+        json!({"happiness":4,"note":"Puzzle","steps":0}),
+    )
+    .await;
+    old.close().await;
+
+    let pool = open(&file).await.unwrap();
+    let app = router(pool.clone());
+    assert_eq!(
+        get(&app, LIST).await,
+        json!({"day":"2026-03-23","habits":[]})
+    );
+    assert_eq!(
+        create(&app, " Crane ").await,
+        json!({"id":1,"name":"Crane","start_day":"2026-03-23","end_day":null})
+    );
+    assert_eq!(create(&app, "Boat").await["id"], 2);
+    let first = format!("{LIST}/1");
+    let second = format!("{LIST}/2");
+    let next = LIST.replace("-23", "-24");
+    send(&app, "PUT", &second, DONE, 200).await;
+    send(&app, "PUT", &format!("{next}/1"), DONE, 200).await;
+    for _ in 0..2 {
+        let saved = send(&app, "PUT", &first, DONE, 200).await;
+        assert_eq!(saved["habits"][0]["outcome"], "completed");
+        assert_eq!(saved["habits"].as_array().unwrap().len(), 2);
+    }
+    send(&app, "PUT", &first, r#"{"outcome":"skipped"}"#, 200).await;
+    patch(&app, FIRST, json!({"name":"Origami"})).await;
+    send(&app, "PATCH", FIRST, r#"{"end_day":"2026-03-23"}"#, 409).await;
+    patch(&app, FIRST, json!({"end_day":"2026-03-24"})).await;
+    let history = get(&app, LIST).await;
+    assert_eq!(
+        history["habits"][0],
+        json!({
+            "id":1,"name":"Origami","start_day":"2026-03-23","end_day":"2026-03-24",
+            "active":true,"outcome":"skipped"
+        })
+    );
+    assert_eq!(get(&app, DAY).await, before);
+    pool.close().await;
+    std::fs::copy(&file, &backup).unwrap();
+
+    let pool = open(&file).await.unwrap();
+    let app = router(pool.clone());
+    assert_eq!(get(&app, LIST).await, history);
+    let cleared = send(&app, "PUT", &first, CLEAR, 200).await;
+    assert_eq!(cleared["habits"][0]["outcome"], Value::Null);
+    assert_eq!(cleared["habits"][1]["outcome"], "completed");
+    assert_eq!(get(&app, &next).await["habits"][0]["outcome"], "completed");
+    assert_eq!(get(&app, DAY).await, before);
+    pool.close().await;
+    std::fs::copy(&backup, &file).unwrap();
+    let app = router(open(&file).await.unwrap());
+    assert_eq!(get(&app, LIST).await, history);
+    assert_eq!(get(&app, DAY).await, before);
+}
+
+#[tokio::test]
+async fn validate_habits_and_distinguish_inactive_dates() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = router(open(&dir.path().join("test.sqlite")).await.unwrap());
+    assert_eq!(get(&app, LIST).await["habits"], json!([]));
+    send(&app, "POST", HABITS, "{", 400).await;
+    send(
+        &app,
+        "POST",
+        HABITS,
+        r#"{"name":" ","start_day":"2026-03-23"}"#,
+        422,
+    )
+    .await;
+    send(
+        &app,
+        "POST",
+        HABITS,
+        r#"{"name":"Boat","start_day":"2026-02-29"}"#,
+        422,
+    )
+    .await;
+    create(&app, "Boat").await;
+    send(
+        &app,
+        "PATCH",
+        FIRST,
+        r#"{"name":"Crane","end_day":"2026-03-22"}"#,
+        422,
+    )
+    .await;
+    patch(&app, FIRST, json!({"end_day":"2026-03-23"})).await;
+    let before = get(&app, LIST).await;
+    assert_eq!(before["habits"][0]["name"], "Boat");
+    assert_eq!(before["habits"][0]["active"], true);
+    assert_eq!(before["habits"][0]["outcome"], Value::Null);
+    send(&app, "PATCH", FIRST, r#"{"end_day":"2026-03-24"}"#, 409).await;
+    for day in ["-22", "-24"] {
+        let path = LIST.replace("-23", day);
+        assert_eq!(get(&app, &path).await["habits"][0]["active"], false);
+        send(&app, "PUT", &format!("{path}/1"), DONE, 422).await;
+    }
+    send(&app, "PUT", &format!("{LIST}/99"), DONE, 404).await;
+    for body in [
+        "{}",
+        r#"{"outcome":0}"#,
+        r#"{"outcome":"done"}"#,
+        r#"{"outcome":"completed","other":1}"#,
+    ] {
+        send(&app, "PUT", &format!("{LIST}/1"), body, 422).await;
+    }
+    assert_eq!(get(&app, LIST).await, before);
 }
