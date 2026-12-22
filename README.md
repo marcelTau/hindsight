@@ -4,6 +4,8 @@ Hindsight is a single-user journal for Linux. Record a note, a happiness score f
 
 **Track** opens on today’s local date. Choose a date to revisit a day. Drafts stay in this tab while you switch days or pages. Choose **Save entry** and wait for **Saved.** before refreshing or closing the tab. If a save fails, keep the page open and retry with the server running.
 
+**Habits** start on the selected date. Choose **Done** or **Skipped** to save a mark immediately. **Clear** restores an unrecorded day. Saving the journal entry leaves habits unchanged. Use **Edit** to rename a habit across all dates or archive it after the selected day. Existing marks remain editable.
+
 **Analytics** shows the selected week. Apply a step threshold and select a weekday to edit its entry. After saving, use **Analytics** or browser Back to see updated averages for the same comparison. Bookmark either page to reopen a date or a week and threshold. The URL omits entry contents.
 
 ## Start with Docker Compose
