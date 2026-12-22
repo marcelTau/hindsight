@@ -2,6 +2,10 @@
 
 Hindsight is a single-user journal for Linux. Record a note, a happiness score from 1 to 10 or a daily step total. The weekly review compares average scores above and below a step threshold. A total equal to the threshold goes into the higher group. A recorded zero counts. Days missing a score or a complete total appear under **Excluded**.
 
+**Track** opens on today’s local date. Choose a date to revisit a day. Drafts stay in this tab while you switch days or pages. Choose **Save entry** and wait for **Saved.** before refreshing or closing the tab. If a save fails, keep the page open and retry with the server running.
+
+**Analytics** shows the selected week. Apply a step threshold and select a weekday to edit its entry. After saving, use **Analytics** or browser Back to see updated averages for the same comparison. Bookmark either page to reopen a date or a week and threshold. The URL omits entry contents.
+
 ## Start with Docker Compose
 
 Use Docker Engine 28 or newer on a trusted Linux host with Compose (tested with 5.8.0). Older engines have a [localhost publishing caveat](https://docs.docker.com/engine/network/port-publishing/). Stop any native instance first. From the repository root, run
@@ -57,7 +61,7 @@ bash scripts/start.sh
 
 Open [http://127.0.0.1:3000](http://127.0.0.1:3000) when the server prints the address. Axum serves the built Svelte interface and the API together. The server listens only on loopback and has no authentication. Other users and programs on this computer may also reach it. Keep it off shared machines and avoid port forwarding.
 
-The journal opens on today's local date and its Monday–Sunday week. A new journal starts empty. Choose **Save entry** and wait for **Saved.** before closing the page. Select a weekday in the review to reopen it. If a save fails, keep the page open and retry with the server running. Stop the server with Ctrl+C.
+Stop the server with Ctrl+C.
 
 ## Build and test
 
