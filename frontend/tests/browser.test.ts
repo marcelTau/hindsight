@@ -36,19 +36,23 @@ async function start(home: string) {
   }
 }
 
+async function analytics(page: Page) {
+  await page.getByRole('link', { name: 'Analytics' }).click()
+  await page.locator('figure svg').waitFor()
+}
+
 async function open(page: Page, url: string, width: number) {
   await page.setViewportSize({ width, height: 800 })
   await page.goto(url)
-  await page.locator('figure svg').waitFor()
   await page.locator('#note:enabled').waitFor()
   assert.equal(await page.getByLabel('Choose a day').inputValue(), '2026-03-25')
-  const narrow = await page.evaluate(() => {
-    const review = document.querySelector('section')!.getBoundingClientRect()
-    const editor = document.querySelector('aside')!.getBoundingClientRect()
-    return editor.top >= review.bottom
-  })
-  assert.equal(narrow, width === 360)
+  assert.equal(await page.locator('figure').count(), 0)
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width)
+  await analytics(page)
+  assert.equal(await page.locator('#note').count(), 0)
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width)
+  assert.equal(await page.evaluate(() => document.querySelector('figure')!.clientWidth
+    === document.querySelector('main')!.clientWidth), true)
 }
 
 async function checkWeek(page: Page, below: string) {
@@ -78,6 +82,26 @@ test('live journal edits, restart and restore on laptop and phone', async contex
   page.setDefaultTimeout(7500)
   // The local date is already Wednesday, although UTC is still Tuesday.
   await page.clock.setFixedTime(new Date('2026-03-24T12:15:00Z'))
+  const comparisons: string[] = []
+  page.on('request', request => {
+    if (request.url().includes('/comparisons/')) comparisons.push(request.url())
+  })
+  await page.goto(server.url + '/#track/2026-03-10')
+  await page.locator('#note:enabled').waitFor()
+  assert.equal(await page.getByLabel('Choose a day').inputValue(), '2026-03-10')
+  assert.deepEqual(comparisons, [])
+  await page.locator('#note').fill('Draft')
+  await analytics(page)
+  assert.equal(page.url(), server.url + '/#analytics/2026-03-09/5000')
+  await page.goBack()
+  await page.locator('#note:enabled').waitFor()
+  assert.equal(await page.locator('#note').inputValue(), 'Draft')
+  await page.locator('#note').fill('')
+  await page.goForward()
+  await page.locator('figure svg').waitFor()
+  await page.reload()
+  await page.locator('figure svg').waitFor()
+  assert.match(await page.locator('.range').innerText(), /9 Mar 2026/)
   await open(page, server.url, 1280)
   const summary = page.locator('.summary')
   const day = (name: string) => summary.getByRole('button', { name, exact: true })
@@ -98,8 +122,8 @@ test('live journal edits, restart and restore on laptop and phone', async contex
   await day('Mon').focus()
   await page.keyboard.press('Tab')
   await page.keyboard.press('Enter')
-  await page.locator('h3:focus').waitFor()
-  assert.match(await page.locator('h3').innerText(), /Tuesday/)
+  await page.locator('h1:focus').waitFor()
+  assert.match(await page.locator('h1').innerText(), /Tuesday/)
   await note.fill('Test revision')
   await steps.fill('5000')
   await page.route('**/api/v1/days/*', route => route.fulfill({ status: 503 }), { times: 1 })
@@ -114,6 +138,7 @@ test('live journal edits, restart and restore on laptop and phone', async contex
     ['Mon', '6000', '8'], ['Wed', '0', '4'], ['Thu', '2000', '6'],
     ['Fri', '', '9'], ['Sat', '7000', ''],
   ]) {
+    await analytics(page)
     await day(name).click()
     await ready()
     await steps.fill(total)
@@ -133,18 +158,28 @@ test('live journal edits, restart and restore on laptop and phone', async contex
   await ready()
   assert.equal(await note.inputValue(), 'Test revision')
   assert.equal(await steps.inputValue(), '5000')
+  await analytics(page)
+  await page.locator('#threshold').fill('4500')
+  await page.getByRole('button', { name: 'Apply' }).click()
+  await page.getByText('≥ 4,500').waitFor()
   await day('Wed').click()
   await ready()
   assert.equal(await steps.inputValue(), '0')
   assert.equal(await rating.inputValue(), '4')
   await rating.selectOption('8')
   await saveEntry()
+  await page.goBack()
+  await page.locator('figure svg').waitFor()
+  assert.equal(page.url(), server.url + '/#analytics/2026-03-23/4500')
+  assert.equal(await page.locator('#threshold').inputValue(), '4500')
   await checkWeek(page, '7.0')
   await server.stop()
 
   server = await start(home)
   await open(page, server.url, 1280)
   await checkWeek(page, '7.0')
+  await day('Wed').click()
+  await ready()
   assert.equal(await rating.inputValue(), '8')
   assert.equal(await steps.inputValue(), '0')
   await server.stop()
@@ -152,5 +187,7 @@ test('live journal edits, restart and restore on laptop and phone', async contex
   server = await start(home)
   await open(page, server.url, 360)
   await checkWeek(page, '5.0')
+  await day('Wed').click()
+  await ready()
   assert.equal(await rating.inputValue(), '4')
 })
