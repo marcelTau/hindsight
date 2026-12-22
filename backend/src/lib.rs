@@ -1,4 +1,5 @@
 mod habits;
+mod writing;
 
 use axum::{
     Json, Router,
@@ -28,6 +29,7 @@ pub async fn open(file: &std::path::Path) -> Result<SqlitePool, sqlx::Error> {
     let migrations = [
         include_str!("../migrations/001_init.sql"),
         include_str!("../migrations/002_habits.sql"),
+        include_str!("../migrations/003_writing.sql"),
     ];
     let version = sqlx::query_scalar::<_, i64>("PRAGMA user_version")
         .fetch_one(&mut *tx)
@@ -45,6 +47,7 @@ pub async fn open(file: &std::path::Path) -> Result<SqlitePool, sqlx::Error> {
 pub fn router(pool: SqlitePool) -> Router {
     Router::new()
         .merge(habits::routes())
+        .merge(writing::routes())
         .route("/api/v1/days/{day}", get(read).patch(edit))
         .route("/api/v1/comparisons/steps", get(compare))
         .with_state(pool)
@@ -87,6 +90,7 @@ fn date(value: &str, field: &str) -> Result<NaiveDate, Error> {
 type Reply = Result<Json<Value>, Error>;
 
 async fn load(db: &mut SqliteConnection, day: &str) -> Reply {
+    let (tags, reflections) = writing::load(db, day).await?;
     let row = sqlx::query(
         "SELECT note,happiness,total,unit,source,complete,observed_at
         FROM (SELECT ? AS day) LEFT JOIN days USING(day) LEFT JOIN steps USING(day)",
@@ -99,7 +103,7 @@ async fn load(db: &mut SqliteConnection, day: &str) -> Reply {
         "complete":row.get::<bool,_>("complete"),"observed_at":row.get::<Option<String>,_>("observed_at")
     }));
     Ok(Json(
-        json!({"day":day,"note":row.try_get::<Option<String>,_>("note")?,
+        json!({"day":day,"tags":tags,"reflections":reflections,"note":row.try_get::<Option<String>,_>("note")?,
         "happiness":row.try_get::<Option<i32>,_>("happiness")?,"steps":steps}),
     ))
 }
@@ -129,6 +133,7 @@ async fn edit(
     for (key, value) in fields {
         let valid = match key.as_str() {
             "note" => value.is_null() || value.is_string(),
+            "tags" | "reflections" => value.is_array(),
             "happiness" => value.is_null() || value.as_i64().is_some_and(|n| (1..=10).contains(&n)),
             "steps" => {
                 value.is_null()
@@ -172,6 +177,7 @@ async fn edit(
         .execute(&mut *tx)
         .await?;
     }
+    writing::edit(&mut tx, &day, &body).await?;
     let result = load(&mut tx, &day).await?;
     tx.commit().await?;
     Ok(result)
