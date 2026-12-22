@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte'
   import { route, weekStart } from './lib/navigation.ts'
+  import Habits from './lib/Habits.svelte'
   import Chart from './lib/Chart.svelte'
   import { changes, label, maxSteps, shift, type Journal, type Week, type Day } from './lib/journal.ts'
 
@@ -15,8 +16,10 @@
   let analytics = $state(false)
   let selected = $state(today)
   const drafts = new Map<string, { entry: Day, note: string, rating: string, steps: string, complete: boolean }>()
+  const habitDrafts = new Map<string, { id?: number, name: string }>()
   let otherDrafts = $state(0)
   let pending = false
+  let marking = false
 
   let threshold = $state('5000')
   let applied = $state(5000)
@@ -46,6 +49,7 @@
   const reviewLink = (day: string, value: number) => `#analytics/${day}/${value}`
 
   function finish() {
+    marking = false
     busy = false
     if (pending) navigate()
   }
@@ -101,7 +105,7 @@
   }
 
   function warn(event: BeforeUnloadEvent) {
-    if (dirty || otherDrafts) {
+    if (dirty || otherDrafts || habitDrafts.size || marking) {
       event.preventDefault()
       event.returnValue = true
     }
@@ -222,33 +226,38 @@
       </div>
       {#if entry}
         <h1 tabindex="-1" bind:this={title}>{label(entry.day, { weekday: 'long', month: 'long', day: 'numeric' })}</h1>
-        <form onsubmit={event => { event.preventDefault(); save() }} oninput={() => message = ''}>
-          <fieldset disabled={busy}>
-            <label for="note">Note</label>
-            <textarea id="note" rows="6" placeholder="What stood out today?" bind:value={note}></textarea>
-            <div class="fields">
-              <div>
-                <label for="rating">Happiness <small>1 to 10</small></label>
-                <select id="rating" bind:value={rating}>
-                  <option value="">No score</option>
-                  {#each Array.from({ length: 10 }, (_, i) => String(i + 1)) as score}
-                    <option value={score}>{score}</option>
-                  {/each}
-                </select>
+        <div class="daily">
+          {#key entry.day}
+            <Habits day={entry.day} drafts={habitDrafts} {busy} begin={() => marking = busy = true} {finish}/>
+          {/key}
+          <form onsubmit={event => { event.preventDefault(); save() }} oninput={() => message = ''}>
+            <fieldset disabled={busy}>
+              <label for="note">Note</label>
+              <textarea id="note" rows="6" placeholder="What stood out today?" bind:value={note}></textarea>
+              <div class="fields">
+                <div>
+                  <label for="rating">Happiness <small>1 to 10</small></label>
+                  <select id="rating" bind:value={rating}>
+                    <option value="">No score</option>
+                    {#each Array.from({ length: 10 }, (_, i) => String(i + 1)) as score}
+                      <option value={score}>{score}</option>
+                    {/each}
+                  </select>
+                </div>
+                <div>
+                  <label for="steps">Daily steps</label>
+                  <input id="steps" inputmode="numeric" pattern="[0-9]+" title="Use a whole number"
+                    placeholder="No total" bind:value={steps}/>
+                </div>
               </div>
-              <div>
-                <label for="steps">Daily steps</label>
-                <input id="steps" inputmode="numeric" pattern="[0-9]+" title="Use a whole number"
-                  placeholder="No total" bind:value={steps}/>
-              </div>
-            </div>
-            {#if entry.steps && !entry.steps.complete}
-              <label><input type="checkbox" bind:checked={complete}/> Confirm partial total</label>
-            {/if}
-            <small>Leave any field blank. A recorded zero counts.</small>
-            <button class="save" disabled={!dirty}>Save entry</button>
-          </fieldset>
-        </form>
+              {#if entry.steps && !entry.steps.complete}
+                <label><input type="checkbox" bind:checked={complete}/> Confirm partial total</label>
+              {/if}
+              <small>Leave any field blank. A recorded zero counts.</small>
+              <button class="save" disabled={!dirty}>Save entry</button>
+            </fieldset>
+          </form>
+        </div>
       {/if}
       <p role="status">{message || (dirty ? 'Unsaved changes' : '')}</p>
     </section>
