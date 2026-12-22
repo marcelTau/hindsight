@@ -107,7 +107,7 @@ async fn validate_before_writing_and_preserve_partial_readings() {
     let dir = tempfile::tempdir().unwrap();
     let pool = open(&dir.path().join("test.sqlite")).await.unwrap();
     let app = router(pool.clone());
-    let blank = json!({"day":"2026-03-23","note":null,"happiness":null,"steps":null});
+    let blank = json!({"day":"2026-03-23","tags":[],"reflections":[],"note":null,"happiness":null,"steps":null});
     assert_eq!(get(&app, DAY).await, blank);
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT count(*) FROM days")
@@ -186,12 +186,8 @@ async fn migrate_populated_journal_and_restore_archived_history() {
         .execute(&old)
         .await
         .unwrap();
-    let before = patch(
-        &router(old.clone()),
-        DAY,
-        json!({"happiness":4,"note":"Puzzle","steps":0}),
-    )
-    .await;
+    sqlx::raw_sql("INSERT INTO days(day,note,happiness) VALUES('2026-03-23','Puzzle',4); INSERT INTO steps(day,total,source,complete) VALUES('2026-03-23',0,'manual',1)").execute(&old).await.unwrap();
+    let before = json!({"day":"2026-03-23","note":"Puzzle","happiness":4,"steps":{"total":0,"unit":"steps","source":"manual","complete":true,"observed_at":null},"tags":[],"reflections":[]});
     old.close().await;
 
     let pool = open(&file).await.unwrap();
@@ -383,4 +379,71 @@ async fn compare_habit_only_when_rated_and_recorded_in_its_active_period() {
     ] {
         request(&app, &url.replace("2026-03-23", start), None, 422).await;
     }
+}
+
+#[tokio::test]
+async fn writing_is_optional_atomic_and_keeps_each_question_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("test.sqlite");
+    let pool = open(&file).await.unwrap();
+    let app = router(pool.clone());
+    let questions = "/api/v1/questions";
+    send(&app, "POST", questions, r#"{"wording":"  "}"#, 422).await;
+    let id = send(&app, "POST", questions, r#"{"wording":"First?"}"#, 200).await["id"].clone();
+    let history = format!("{questions}/{id}");
+    let later = DAY.replace("-23", "-24");
+    let first = json!({"id":id,"wording":"First?","answer":"A"});
+    let solo = patch(&app, &later, json!({"reflections":[first]})).await;
+    assert_eq!(solo["note"], Value::Null);
+    assert_eq!(solo["happiness"], Value::Null);
+    patch(&app, &history, json!({"wording":"Next?"})).await;
+    let second = json!({"id":id,"wording":"Next?","answer":"B"});
+    let starter = json!({"id":1,"wording":"What surprised you?","answer":"C"});
+    let saved = patch(
+        &app,
+        DAY,
+        json!({"reflections":[second,starter],"tags":[" Blue ","Red"]}),
+    )
+    .await;
+    assert_eq!(saved["tags"], json!(["Blue", "Red"]));
+    assert_eq!(saved["reflections"], json!([starter, second]));
+    for bad in [
+        json!({"tags":["blue"," Blue"]}),
+        json!({"tags":[" "]}),
+        json!({"tags":["Orange"],"reflections":[first]}),
+        json!({"reflections":[second,second]}),
+        json!({"reflections":[{"id":id,"wording":"Next?","answer":" "}]}),
+    ] {
+        let mut bad = bad;
+        bad["note"] = json!("Rollback");
+        request(&app, DAY, Some(&bad.to_string()), 422).await;
+        assert_eq!(get(&app, DAY).await, saved);
+    }
+    patch(&app, &history, json!({"archived":true})).await;
+    patch(
+        &app,
+        &later,
+        json!({"reflections":[{"id":id,"wording":"First?","answer":"Edited"}]}),
+    )
+    .await;
+    let cleared = patch(
+        &app,
+        DAY,
+        json!({"tags":[],"reflections":[{"id":1,"answer":null}]}),
+    )
+    .await;
+    assert_eq!(cleared["reflections"], json!([second]));
+    pool.close().await;
+    let app = router(open(&file).await.unwrap());
+    assert_eq!(get(&app, DAY).await["tags"], json!([]));
+    let choices = get(&app, "/api/v1/writing").await;
+    assert_eq!(choices["tags"], json!(["Blue", "Red"]));
+    assert_eq!(choices["questions"][2]["archived"], true);
+    assert_eq!(
+        get(&app, &history).await,
+        json!([
+            {"day":"2026-03-23","wording":"Next?","answer":"B"},
+            {"day":"2026-03-24","wording":"First?","answer":"Edited"}
+        ])
+    );
 }

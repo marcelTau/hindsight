@@ -3,6 +3,8 @@
   import { route, weekStart } from './lib/navigation.ts'
   import { request } from './lib/live.ts'
   import type { Definition, HabitWeek, Outcome } from './lib/journal.ts'
+  import WritingFields from './lib/WritingFields.svelte'
+  import { writingChanges, type Writing } from './lib/journal.ts'
   import Habits from './lib/Habits.svelte'
   import Chart from './lib/Chart.svelte'
   import { changes, label, maxSteps, shift, type Journal, type Week, type Day } from './lib/journal.ts'
@@ -26,7 +28,9 @@
 
   let analytics = $state(false)
   let selected = $state(today)
-  const drafts = new Map<string, { entry: Day, note: string, rating: string, steps: string, complete: boolean }>()
+  let writing = $state<Writing>({ tags: [], reflections: [], tag: '' })
+  let question = $state({ id: 0, wording: '' })
+  const drafts = new Map<string, { entry: Day, note: string, rating: string, steps: string, complete: boolean, writing: Writing }>()
   const habitDrafts = new Map<string, { id?: number, name: string }>()
   let otherDrafts = $state(0)
   let pending = false
@@ -43,7 +47,10 @@
   let error = $state('')
   let title = $state<HTMLHeadingElement>()
 
-  const edit = $derived(entry ? changes(entry, note, rating, steps, complete) : {})
+  const edit = $derived(entry ? {
+    ...changes(entry, note, rating, steps, complete),
+    ...writingChanges(entry, writing),
+  } : {})
   const dirty = $derived(Object.keys(edit).length > 0)
   const weekday = (day: string) => label(day, { weekday: 'short' })
   const date = (day: string) => label(day, { day: 'numeric', month: 'short', year: 'numeric' })
@@ -61,6 +68,7 @@
 
   function display(day: Day) {
     entry = day
+    writing = { tags: [...day.tags], reflections: day.reflections.map(item => ({ ...item })), tag: '' }
     note = day.note ?? ''
     rating = String(day.happiness ?? '')
     steps = String(day.steps?.total ?? '')
@@ -85,7 +93,9 @@
     }
     pending = false
     busy = true
-    if (entry && dirty) drafts.set(entry.day, { entry, note, rating, steps, complete })
+    if (entry && (dirty || writing.tag || writing.reflections.some(item => !item.answer.trim()))) {
+      drafts.set(entry.day, { entry, note, rating, steps, complete, writing })
+    }
     entry = undefined
     otherDrafts = drafts.size
     message = ''
@@ -115,7 +125,7 @@
         if (selected < start || selected > shift(start, 6)) start = weekStart(selected)
         const draft = drafts.get(selected)
         if (draft) {
-          ;({ entry, note, rating, steps, complete } = draft)
+          ;({ entry, note, rating, steps, complete, writing } = draft)
           drafts.delete(selected)
           otherDrafts = drafts.size
         } else {
@@ -138,7 +148,7 @@
   }
 
   function warn(event: BeforeUnloadEvent) {
-    if (dirty || otherDrafts || habitDrafts.size || marking) {
+    if (dirty || otherDrafts || habitDrafts.size || question.wording || marking) {
       event.preventDefault()
       event.returnValue = true
     }
@@ -297,6 +307,10 @@
             <fieldset disabled={busy}>
               <label for="note">Note</label>
               <textarea id="note" rows="6" placeholder="What stood out today?" bind:value={note}></textarea>
+              {#key entry}
+                <WritingFields {entry} bind:writing bind:question changed={() => message = ''}
+                  begin={() => marking = busy = true} {finish}/>
+              {/key}
               <div class="fields">
                 <div>
                   <label for="rating">Happiness <small>1 to 10</small></label>
