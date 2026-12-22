@@ -12,10 +12,11 @@ function valid(day: string) {
 }
 
 export function route(hash: string, today: string) {
-  const [page, day, filter] = hash.split('/')
+  const [page, day, filter, habit] = hash.split('/')
   if (page === '#analytics') {
     return {
       analytics: true as const,
+      habit: /^[1-9]\d*$/.test(habit) && Number.isSafeInteger(Number(habit)) ? Number(habit) : undefined,
       start: valid(day) && day <= '9999-12-25' ? day : weekStart(today),
       threshold: /^\d+$/.test(filter) && Number(filter) <= maxSteps ? Number(filter) : 5000,
     }

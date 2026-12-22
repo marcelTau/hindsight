@@ -274,3 +274,63 @@ test('habit outcomes and journal drafts survive independent edits', async contex
   assert.equal(await button('Skipped').getAttribute('aria-pressed'), 'true')
   assert.equal(await note.inputValue(), 'Test draft')
 })
+
+test('archived habit averages follow a rating correction and retain the step filter', async context => {
+  const home = await mkdtemp(join(tmpdir(), 'hindsight-'))
+  const server = await start(home)
+  context.after(async () => {
+    await server.stop()
+    await rm(home, { recursive: true, force: true })
+  })
+  const browser = await chromium.launch({ channel: 'chrome' })
+  context.after(() => browser.close())
+  const page = await browser.newPage({ viewport: { width: 360, height: 800 } })
+  page.setDefaultTimeout(7500)
+  const api = server.url + '/api/v1/'
+  const created = await page.request.post(api + 'habits', {
+    data: { name: 'Fold paper stars', start_day: '2026-03-23' },
+  })
+  const { id } = await created.json()
+  for (const [index, happiness] of [8, 6, 4, 6, 9, null].entries()) {
+    const path = api + 'days/2026-03-' + (23 + index)
+    if (happiness) assert.ok((await page.request.patch(path, { data: { happiness } })).ok())
+    if (index === 4) continue
+    const outcome = index === 2 || index === 3 ? 'skipped' : 'completed'
+    assert.ok((await page.request.put(path + '/habits/' + id, { data: { outcome } })).ok())
+  }
+  assert.ok((await page.request.patch(api + 'habits/' + id, { data: { end_day: '2026-03-29' } })).ok())
+
+  const steps = server.url + '/#analytics/2026-03-23/3500'
+  await page.goto(steps)
+  const select = page.getByLabel('Compare by')
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  await select.selectOption({ label: 'Fold paper stars (archived)' })
+  await button('Apply').press('Enter')
+  const summary = page.locator('.summary.comparison')
+  async function check(values: string[]) {
+    await summary.waitFor()
+    assert.deepEqual(await summary.locator('b').allTextContents(), values)
+    assert.equal(await select.inputValue(), String(id))
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 360)
+  }
+  await check(['7.0', '5.0', '3', '0'])
+  assert.equal(page.url(), steps + '/' + id)
+  assert.deepEqual(await page.locator('tbody td:last-child').allTextContents(), [
+    'Included', 'Included', 'Included', 'Included', 'No outcome', 'No rating', 'No outcome or rating',
+  ])
+  await button('Wed').click()
+  await page.locator('#rating').selectOption('8')
+  await button('Save entry').click()
+  await page.getByText('Saved.', { exact: true }).waitFor()
+  await page.goBack()
+  await check(['7.0', '7.0', '3', '0'])
+  await page.reload()
+  await check(['7.0', '7.0', '3', '0'])
+  await button('Next week').click()
+  await page.getByText('Outside active period', { exact: true }).first().waitFor()
+  await check(['—', '—', '0', '7'])
+  await select.selectOption({ label: 'Steps' })
+  await button('Apply').click()
+  await page.locator('figure svg').waitFor()
+  assert.equal(await page.locator('#threshold').inputValue(), '3500')
+})

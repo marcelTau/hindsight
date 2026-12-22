@@ -1,7 +1,7 @@
-use super::{Error, Reply, date, invalid};
+use super::{Error, Group, Reply, date, invalid, week_dates};
 use axum::{
     Json, Router,
-    extract::{Path, State, rejection::JsonRejection},
+    extract::{Path, Query, State, rejection::JsonRejection},
     http::StatusCode,
     routing::{get, patch, post, put},
 };
@@ -14,6 +14,7 @@ pub(super) fn routes() -> Router<SqlitePool> {
         .route("/api/v1/habits/{id}", patch(update))
         .route("/api/v1/days/{day}/habits", get(read))
         .route("/api/v1/days/{day}/habits/{id}", put(record))
+        .route("/api/v1/comparisons/habits/{id}", get(compare))
 }
 
 type Body = Result<Json<Value>, JsonRejection>;
@@ -138,6 +139,69 @@ async fn read(State(pool): State<SqlitePool>, Path(day): Path<String>) -> Reply 
     date(&day, "day")?;
     let mut conn = pool.acquire().await?;
     list(&mut conn, &day).await
+}
+
+async fn compare(
+    State(pool): State<SqlitePool>,
+    Path(id): Path<String>,
+    Query(params): Query<Vec<(String, String)>>,
+) -> Reply {
+    let id = id.parse::<i64>().map_err(|_| invalid("id"))?;
+    let [(key, start)] = params.as_slice() else {
+        return Err(invalid("start"));
+    };
+    if key != "start" {
+        return Err(invalid(key));
+    }
+    let dates = week_dates(date(start, "start")?)?;
+    let mut completed = Group::default();
+    let mut skipped = Group::default();
+    let mut excluded = Vec::new();
+    let mut outside = Vec::new();
+    let mut days = Vec::new();
+    let mut tx = pool.begin().await?;
+    let (first, last) = period(&mut tx, id).await?;
+    for day in dates {
+        let (score, outcome): (Option<i32>, Option<String>) = sqlx::query_as(
+            "SELECT happiness, outcome FROM (SELECT ?1 AS day) d
+             LEFT JOIN days USING(day)
+             LEFT JOIN habit_outcomes o ON o.day=d.day AND o.habit_id=?2",
+        )
+        .bind(&day)
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+        // A date before creation or after the last active day is outside
+        // coverage, even when the writer rated that day.
+        let reason = if day < first || last.as_ref().is_some_and(|end| &day > end) {
+            outside.push(day.clone());
+            Some("outside_period")
+        } else if let (Some(mark), Some(rating)) = (&outcome, score) {
+            match mark.as_str() {
+                "completed" => completed.add(&day, rating),
+                "skipped" => skipped.add(&day, rating),
+                _ => return Err(sqlx::Error::Protocol("Invalid stored outcome".into()).into()),
+            }
+            None
+        } else {
+            excluded.push(day.clone());
+            Some(if score.is_some() {
+                "missing_outcome"
+            } else if outcome.is_some() {
+                "missing_rating"
+            } else {
+                "missing_both"
+            })
+        };
+        days.push(json!({"day":day,"happiness":score,"outcome":outcome,"reason":reason}));
+    }
+    tx.commit().await?;
+    Ok(Json(json!({
+        "start":start,"habit_id":id,"days":days,
+        "completed":completed.summary(),"skipped":skipped.summary(),
+        "excluded":{"count":excluded.len(),"dates":excluded},
+        "outside":{"count":outside.len(),"dates":outside}
+    })))
 }
 
 async fn record(

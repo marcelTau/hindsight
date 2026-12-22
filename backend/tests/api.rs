@@ -299,3 +299,88 @@ async fn validate_habits_and_distinguish_inactive_dates() {
     }
     assert_eq!(get(&app, LIST).await, before);
 }
+
+#[tokio::test]
+async fn compare_habit_only_when_rated_and_recorded_in_its_active_period() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = router(open(&dir.path().join("test.sqlite")).await.unwrap());
+    let url = "/api/v1/comparisons/habits/1?start=2026-03-23";
+    request(&app, url, None, 404).await;
+    create(&app, "Fold a crane").await;
+    create(&app, "Draw a circle").await;
+    let empty = get(&app, url).await;
+    let no_scores = json!({"count":0,"dates":[],"mean":null});
+    assert_eq!(empty["skipped"], no_scores);
+    assert_eq!(empty["completed"], no_scores);
+    assert_eq!(empty["excluded"]["count"], 7);
+
+    for (n, score, outcome) in [
+        (23, Some(8), Some("completed")),
+        (24, Some(6), Some("completed")),
+        (25, Some(4), Some("skipped")),
+        (26, Some(6), Some("skipped")),
+        (27, Some(9), None),
+        (28, None, Some("completed")),
+    ] {
+        let path = format!("/api/v1/days/2026-03-{n}");
+        patch(&app, &path, json!({"happiness":score})).await;
+        if let Some(mark) = outcome {
+            let edit = json!({"outcome":mark});
+            send(
+                &app,
+                "PUT",
+                &format!("{path}/habits/1"),
+                &edit.to_string(),
+                200,
+            )
+            .await;
+        }
+    }
+    // A mark on the same day for a different habit cannot fill this gap.
+    send(&app, "PUT", "/api/v1/days/2026-03-27/habits/2", DONE, 200).await;
+    let week = get(&app, url).await;
+    assert_eq!(week["habit_id"], 1);
+    assert_eq!(
+        week["completed"],
+        json!({"count":2,"dates":["2026-03-23","2026-03-24"],"mean":7.0})
+    );
+    assert_eq!(
+        week["skipped"],
+        json!({"count":2,"dates":["2026-03-25","2026-03-26"],"mean":5.0})
+    );
+    assert_eq!(
+        week["excluded"],
+        json!({"count":3,"dates":["2026-03-27","2026-03-28","2026-03-29"]})
+    );
+    assert_eq!(week["outside"]["count"], 0);
+    assert_eq!(week["days"][4]["reason"], "missing_outcome");
+    assert_eq!(week["days"][5]["reason"], "missing_rating");
+    assert_eq!(week["days"][6]["reason"], "missing_both");
+    assert_eq!(
+        week["days"][2],
+        json!({"day":"2026-03-25","outcome":"skipped","happiness":4,"reason":null})
+    );
+
+    patch(&app, FIRST, json!({"end_day":"2026-03-28"})).await;
+    patch(&app, "/api/v1/days/2026-03-25", json!({"happiness":8})).await;
+    let updated = get(&app, url).await;
+    assert_eq!(updated["skipped"]["mean"], 7.0);
+    assert_eq!(updated["skipped"]["dates"], week["skipped"]["dates"]);
+    assert_eq!(
+        updated["outside"],
+        json!({"count":1,"dates":["2026-03-29"]})
+    );
+    assert_eq!(updated["days"][6]["reason"], "outside_period");
+    assert_eq!(updated["excluded"]["count"], 2);
+    let earlier = get(&app, &url.replace("-23", "-21")).await;
+    assert_eq!(earlier["outside"]["count"], 2);
+    assert_eq!(earlier["completed"], week["completed"]);
+    for start in [
+        "",
+        "2026-02-29",
+        "9999-12-26",
+        "2026-03-23&start=2026-03-23",
+    ] {
+        request(&app, &url.replace("2026-03-23", start), None, 422).await;
+    }
+}

@@ -61,3 +61,23 @@ export function changes(day: Day, note: string, rating: string, steps: string, c
   if (confirm || steps !== String(day.steps?.total ?? '')) edit.steps = steps ? Number(steps) : null
   return edit
 }
+
+export type Outcome = 'completed' | 'skipped' | null
+export type Definition = { id: number, name: string, end_day: string | null }
+
+export interface HabitRow {
+  day: string
+  happiness: number | null
+  outcome: Outcome
+  reason: 'missing_outcome' | 'missing_rating' | 'missing_both' | 'outside_period' | null
+}
+
+export interface HabitWeek {
+  start: string
+  habit_id: number
+  completed: Group
+  skipped: Group
+  excluded: Omit<Group, 'mean'>
+  outside: Omit<Group, 'mean'>
+  days: HabitRow[]
+}
