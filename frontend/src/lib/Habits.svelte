@@ -2,8 +2,7 @@
   import { onMount, tick } from 'svelte'
   import { request } from './live.ts'
 
-  type Outcome = 'completed' | 'skipped' | null
-  type Definition = { id: number, name: string, end_day: string | null }
+  import type { Definition, Outcome } from './journal.ts'
   type Habit = Definition & { active: boolean, outcome: Outcome }
   type List = { habits: Habit[] }
   type Draft = { id?: number, name: string }

@@ -1,12 +1,23 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte'
   import { route, weekStart } from './lib/navigation.ts'
+  import { request } from './lib/live.ts'
+  import type { Definition, HabitWeek, Outcome } from './lib/journal.ts'
   import Habits from './lib/Habits.svelte'
   import Chart from './lib/Chart.svelte'
   import { changes, label, maxSteps, shift, type Journal, type Week, type Day } from './lib/journal.ts'
 
   let { journal }: { journal: Journal } = $props()
-  let week = $state<Week>()
+  let week = $state<Week | HabitWeek>()
+  let habits = $state<Definition[]>()
+  let habit = $state<number>()
+  let choice = $state(0)
+  const reasons = {
+    missing_outcome: 'No outcome',
+    missing_rating: 'No rating',
+    missing_both: 'No outcome or rating',
+    outside_period: 'Outside active period',
+  }
   let entry = $state<Day>()
   const now = new Date()
   const today = [now.getFullYear(), now.getMonth() + 1, now.getDate()]
@@ -38,6 +49,16 @@
   const date = (day: string) => label(day, { day: 'numeric', month: 'short', year: 'numeric' })
   const number = (value: number) => value.toLocaleString('en-GB')
 
+  const outcomeName = (value: Outcome) => value === 'completed' ? 'Done' : value === 'skipped' ? 'Skipped' : '—'
+
+  function groups(review: Week | HabitWeek) {
+    return 'completed' in review
+      ? [['Done', review.completed], ['Skipped', review.skipped],
+        ['Excluded', review.excluded], ['Outside period', review.outside]] as const
+      : [['≥ ' + number(applied), review.at_or_above], ['< ' + number(applied), review.below],
+        ['Excluded', review.excluded]] as const
+  }
+
   function display(day: Day) {
     entry = day
     note = day.note ?? ''
@@ -46,7 +67,8 @@
     complete = false
   }
 
-  const reviewLink = (day: string, value: number) => `#analytics/${day}/${value}`
+  const reviewLink = (day: string, value: number, id = habit) =>
+    `#analytics/${day}/${value}` + (id ? '/' + id : '')
 
   function finish() {
     marking = false
@@ -76,7 +98,18 @@
         start = next.start
         applied = next.threshold
         threshold = String(applied)
-        week = await journal.compare(start, applied)
+        habit = next.habit
+        choice = habit ?? 0
+        habits = undefined
+        const options = request<{ habits: Definition[] }>('days/' + start + '/habits')
+          .then(result => habits = result.habits, () => undefined)
+        try {
+          week = habit
+            ? await request<HabitWeek>(`comparisons/habits/${habit}?start=${start}`)
+            : await journal.compare(start, applied)
+        } finally {
+          await options
+        }
       } else {
         selected = next.day
         if (selected < start || selected > shift(start, 6)) start = weekStart(selected)
@@ -99,7 +132,7 @@
   }
 
   function apply() {
-    const hash = reviewLink(start, Number(threshold))
+    const hash = reviewLink(start, choice ? applied : Number(threshold), choice)
     if (location.hash === hash) navigate()
     else location.hash = hash
   }
@@ -162,27 +195,47 @@
       </div>
 
       <form class="threshold" onsubmit={event => { event.preventDefault(); apply() }}>
-        <label for="threshold">Step threshold</label>
-        <input id="threshold" inputmode="numeric" pattern="[0-9]+" required value={threshold}
-          disabled={busy} oninput={event => threshold = event.currentTarget.value}/>
-        <button disabled={busy || Number(threshold) > maxSteps}>Apply</button>
-        {#if Number(threshold) > maxSteps}<small>Maximum {number(maxSteps)}</small>{/if}
+        <label for="comparison">Compare by</label>
+        <select id="comparison" bind:value={choice} disabled={busy}>
+          <option value={0}>Steps</option>
+          {#each habits ?? [] as item}
+            <option value={item.id}>{item.name}{item.end_day ? ' (archived)' : ''}</option>
+          {/each}
+          {#if habit && !habits?.some(item => item.id === habit)}
+            <option value={habit}>Selected habit</option>
+          {/if}
+        </select>
+        {#if !choice}
+          <label for="threshold">Step threshold</label>
+          <input id="threshold" inputmode="numeric" pattern="[0-9]+" required value={threshold}
+            disabled={busy} oninput={event => threshold = event.currentTarget.value}/>
+          {#if Number(threshold) > maxSteps}<small>Maximum {number(maxSteps)}</small>{/if}
+        {/if}
+        <button disabled={busy || (!choice && Number(threshold) > maxSteps)}>Apply</button>
+        {#if !busy && !habits}
+          <small>Could not load habits. <button type="button" class="link" onclick={() => navigate()}>Retry</button></small>
+        {:else if habits?.length === 0}
+          <small>Add a habit in Track to compare Done and Skipped days.</small>
+        {/if}
       </form>
 
       {#if week}
-        <h2>Average happiness</h2>
-        <div class="summary">
-          {#each [week.at_or_above, week.below, week.excluded] as group, i}
+        <h2>Average happiness{habit ? ' · ' + (habits?.find(item => item.id === habit)?.name ?? 'Selected habit') : ''}</h2>
+        <div class={{ summary: true, comparison: !!habit }}>
+          {#each groups(week) as [name, group]}
             <div>
-              <small>{i === 0 ? '≥ ' + number(applied) : i === 1 ? '< ' + number(applied) : 'Excluded'}</small>
+              <small>{name}</small>
               <div class="stat">
-                {#if i === 2}
-                  <b>{group.count}</b> {group.count === 1 ? 'day' : 'days'}
-                {:else}
-                  <b>{(i === 0 ? week.at_or_above : week.below).mean?.toFixed(1) ?? '—'}</b>
+                {#if 'mean' in group}
+                  <b>{group.mean?.toFixed(1) ?? '—'}</b>
                   {group.count} {group.count === 1 ? 'day' : 'days'}
+                {:else}
+                  <b>{group.count}</b> {group.count === 1 ? 'day' : 'days'}
                 {/if}
               </div>
+              {#if habit && 'mean' in group && group.mean !== null}
+                <div class="scale" aria-hidden="true"><div style:width={group.mean * 10 + '%'}></div></div>
+              {/if}
               {#each group.dates as day}
                 <button class="link" disabled={busy} onclick={() => location.hash = '#track/' + day}>{weekday(day)}</button>
               {/each}
@@ -190,9 +243,14 @@
           {/each}
         </div>
 
-        <Chart days={week.days}/>
+        {#if 'completed' in week}
+          <small>Scores range from 1 to 10. Only days marked Done or Skipped with a rating count.
+            A dash means no average. Open a date to review the entry.</small>
+        {:else}
+          <Chart days={week.days}/>
+        {/if}
         <table aria-label="Daily values">
-          <thead><tr><th>Day</th><th>Happiness</th><th>Steps</th><th>Group</th></tr></thead>
+          <thead><tr><th>Day</th><th>Happiness</th><th>{habit ? 'Outcome' : 'Steps'}</th><th>{habit ? 'Coverage' : 'Group'}</th></tr></thead>
           <tbody>
             {#each week.days as row}
               <tr class={{ selected: selected === row.day }}>
@@ -202,9 +260,14 @@
                   </button>
                 </th>
                 <td>{row.happiness ?? '—'}</td>
-                <td>{row.steps === null ? '—' : number(row.steps)}</td>
-                <td>{week.excluded.dates.includes(row.day) ? 'Excluded' :
-                  week.at_or_above.dates.includes(row.day) ? 'At or above' : 'Below'}</td>
+                {#if 'outcome' in row}
+                  <td>{outcomeName(row.outcome)}</td>
+                  <td>{row.reason ? reasons[row.reason] : 'Included'}</td>
+                {:else if 'at_or_above' in week}
+                  <td>{row.steps === null ? '—' : number(row.steps)}</td>
+                  <td>{week.excluded.dates.includes(row.day) ? 'Excluded' :
+                    week.at_or_above.dates.includes(row.day) ? 'At or above' : 'Below'}</td>
+                {/if}
               </tr>
             {/each}
           </tbody>
