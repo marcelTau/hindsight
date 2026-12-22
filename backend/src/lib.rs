@@ -183,11 +183,28 @@ struct Group {
     sum: usize,
 }
 impl Group {
+    fn add(&mut self, day: &str, score: i32) {
+        self.dates.push(day.to_owned());
+        self.sum += score as usize;
+    }
+
     fn summary(&self) -> Value {
         let n = self.dates.len();
         let mean = (n > 0).then(|| ((self.sum * 10 + n / 2) / n) as f64 / 10.);
         json!({"dates":self.dates,"count":n,"mean":mean})
     }
+}
+
+fn week_dates(start: NaiveDate) -> Result<Vec<String>, Error> {
+    (0..7)
+        .map(|offset| {
+            start
+                .checked_add_days(Days::new(offset))
+                .map(|d| d.to_string())
+                .filter(|day| day.len() == 10)
+                .ok_or_else(|| invalid("start"))
+        })
+        .collect()
 }
 
 async fn compare(
@@ -212,14 +229,7 @@ async fn compare(
     let mut below = Group::default();
     let mut excluded = Vec::new();
     let mut tx = pool.begin().await?;
-    for offset in 0..7 {
-        let day = start
-            .checked_add_days(Days::new(offset))
-            .ok_or_else(|| invalid("start"))?
-            .to_string();
-        if day.len() != 10 {
-            return Err(invalid("start"));
-        }
+    for day in week_dates(start)? {
         let (score, total): (Option<i32>, Option<i32>) = sqlx::query_as(
             "SELECT happiness, CASE WHEN complete THEN total END
              FROM (SELECT ? AS day) LEFT JOIN days USING(day) LEFT JOIN steps USING(day)",
@@ -234,8 +244,7 @@ async fn compare(
             } else {
                 &mut below
             };
-            group.dates.push(day);
-            group.sum += score as usize;
+            group.add(&day, score);
         } else {
             excluded.push(day);
         }
