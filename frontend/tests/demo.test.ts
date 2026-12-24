@@ -29,7 +29,7 @@ test('atomic errors, isolated corrections and clears', async () => {
   await client.save(start, { note: '  New  ' })
   assert.equal((await client.read(start)).note, 'New')
   assert.deepEqual(await client.compare(start, 5000), week)
-  const edit = changes(await client.read(wed), '', '8', '0', false)
+  const edit = changes(await client.read(wed), '', '8', '0')
   assert.deepEqual(edit, { happiness: 8 })
   await client.save(wed, edit)
   assert.equal((await client.read(wed)).steps?.total, 0)

@@ -4,6 +4,8 @@ Hindsight is a single-user journal for Linux. Record a note, a happiness score f
 
 **Track** opens on today’s local date. Choose a date to revisit a day. Drafts stay in this tab while you switch days or pages. Choose **Save entry** and wait for **Saved.** before refreshing or closing the tab. If a save fails, keep the page open and retry with the server running.
 
+**Measurements** shows saved steps, food energy and individual weigh-ins on Track. Use the daily steps field and **Save entry** to correct steps. Confirm a partial total in Measurements to keep its source. Use **Add calories** or **Add weight** to record a value separately from the journal draft. Check **Food log is complete** only when the total covers the full day. For conflicting readings, review the source and time before replacing a value or keeping a separate weigh-in. Automatic phone delivery is not enabled.
+
 **Tags** are reusable across dates. Type a tag or choose a suggestion and press **Add tag**. **Save entry** also includes the tag still in the field. Removing a tag from one day keeps it available for reuse.
 
 **Add a reflection** shows optional questions. Pick any number and save an answer on its own or alongside your notes. Clear an answer or choose **Remove answer**, then save the entry to remove it. An unanswered question says nothing about your mood.
