@@ -23,11 +23,14 @@ pub(super) fn amount(metric: &str, unit: &str, value: f64) -> Option<i64> {
         ("weight", "kg" | "lb") if value > 0.0 => 2_000.0,
         _ => return None,
     };
+    if !(0.0..=max).contains(&value) {
+        return None;
+    }
     // Compare in the original unit. A decimal half-step such as 1.0005
     // can land just below the tie when multiplied by 1000 in binary.
     let lower = (value * 1000.0).floor();
     let scaled = lower as i64 + i64::from(value >= (lower + 0.5) / 1000.0);
-    ((0.0..=max).contains(&value) && (value == 0.0 || scaled > 0)).then_some(scaled)
+    (value == 0.0 || scaled > 0).then_some(scaled)
 }
 
 pub(super) fn local_day(time: &str, daily: bool) -> Option<&str> {

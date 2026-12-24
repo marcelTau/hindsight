@@ -239,6 +239,13 @@ async fn invalid_input_rolls_back_even_after_a_valid_sample() {
     let pool = open(&dir.path().join("test.sqlite")).await.unwrap();
     let app = router(pool.clone());
     let before = get(&app, VIEW).await;
+    for sample in [FOOD, MASS] {
+        let huge = Sample {
+            value: 1e20,
+            ..sample
+        };
+        assert!(import(&pool, &[STEPS, huge]).await.is_err());
+    }
     for invalid in [
         FOOD,
         Sample {
@@ -270,6 +277,8 @@ async fn invalid_input_rolls_back_even_after_a_valid_sample() {
         assert!(import(&pool, &[FOOD, invalid]).await.is_err());
     }
     for body in [
+        json!({"action":"set","metric":"energy","value":1e20,"complete":false}),
+        json!({"action":"set","metric":"weight","unit":"kg","value":1e20,"observed_at":null}),
         json!({"action":"set","metric":"steps","complete":false}),
         json!({"action":"set","metric":"energy","value":-1,"complete":false}),
         json!({"action":"set","metric":"weight","unit":"kg","value":72,"observed_at":"2030-04-04T00:00:00+00:00"}),
