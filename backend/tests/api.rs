@@ -116,10 +116,18 @@ async fn validate_before_writing_and_preserve_partial_readings() {
             .unwrap(),
         0
     );
-    sqlx::query("INSERT INTO steps(day,total,source,complete) VALUES('2026-03-23',123,'test',0)")
-        .execute(&pool)
-        .await
-        .unwrap();
+    hindsight::measurements::import(
+        &pool,
+        &[hindsight::measurements::Sample {
+            metric: "steps",
+            unit: "steps",
+            value: 123.,
+            source: "test",
+            observed_at: "2026-03-23T00:00:00+00:00",
+        }],
+    )
+    .await
+    .unwrap();
     let before = patch(&app, DAY, json!({"happiness":10})).await;
     assert_eq!(before["steps"]["total"], 123);
     assert_eq!(get(&app, WEEK).await["days"][0]["steps"], Value::Null);
