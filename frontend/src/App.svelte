@@ -5,6 +5,7 @@
   import type { Definition, HabitWeek } from './lib/journal.ts'
   import WritingFields from './lib/WritingFields.svelte'
   import { writingChanges, type Writing } from './lib/journal.ts'
+  import Measurements from './lib/Measurements.svelte'
   import Habits from './lib/Habits.svelte'
   import Chart from './lib/Chart.svelte'
   import { changes, label, maxSteps, shift, type Journal, type Week, type Day } from './lib/journal.ts'
@@ -28,7 +29,7 @@
   let selected = $state(today)
   let writing = $state<Writing>({ tags: [], reflections: [], tag: '' })
   let question = $state({ id: 0, wording: '' })
-  const drafts = new Map<string, { entry: Day, note: string, rating: string, steps: string, complete: boolean, writing: Writing }>()
+  const drafts = new Map<string, { entry: Day, note: string, rating: string, steps: string, writing: Writing }>()
   const habitDrafts = new Map<string, { id?: number, name: string }>()
   let otherDrafts = $state(0)
   let pending = false
@@ -40,13 +41,12 @@
   let note = $state('')
   let rating = $state('')
   let steps = $state('')
-  let complete = $state(false)
   let message = $state('')
   let error = $state('')
   let title = $state<HTMLHeadingElement>()
 
   const edit = $derived(entry ? {
-    ...changes(entry, note, rating, steps, complete),
+    ...changes(entry, note, rating, steps),
     ...writingChanges(entry, writing),
   } : {})
   const dirty = $derived(Object.keys(edit).length > 0)
@@ -68,7 +68,6 @@
     note = day.note ?? ''
     rating = String(day.happiness ?? '')
     steps = String(day.steps?.total ?? '')
-    complete = false
   }
 
   const reviewLink = (day: string, value: number, id = habit) =>
@@ -90,7 +89,7 @@
     pending = false
     busy = true
     if (entry && (dirty || writing.tag || writing.reflections.some(item => !item.answer.trim()))) {
-      drafts.set(entry.day, { entry, note, rating, steps, complete, writing })
+      drafts.set(entry.day, { entry, note, rating, steps, writing })
     }
     entry = undefined
     otherDrafts = drafts.size
@@ -121,7 +120,7 @@
         if (selected < start || selected > shift(start, 6)) start = weekStart(selected)
         const draft = drafts.get(selected)
         if (draft) {
-          ;({ entry, note, rating, steps, complete, writing } = draft)
+          ;({ entry, note, rating, steps, writing } = draft)
           drafts.delete(selected)
           otherDrafts = drafts.size
         } else {
@@ -326,14 +325,20 @@
                       placeholder="No total" bind:value={steps}/>
                   </div>
                 </div>
-                {#if entry.steps && !entry.steps.complete}
-                  <label><input type="checkbox" bind:checked={complete}/> Confirm partial total</label>
-                {/if}
                 <small>Leave any field blank. A recorded zero counts.</small>
                 <button class="save" disabled={!dirty}>Save entry</button>
               </div>
             </fieldset>
           </form>
+          {#key entry.day}
+            <Measurements {entry} {busy} stepDraft={steps !== String(entry.steps?.total ?? '')}
+              begin={() => marking = busy = true} {finish} syncSteps={next => {
+                if (entry) {
+                  entry.steps = next
+                  steps = String(next?.total ?? '')
+                }
+              }}/>
+          {/key}
         </div>
       {/if}
       <p role="status">{message || (dirty ? 'Unsaved changes' : '')}</p>

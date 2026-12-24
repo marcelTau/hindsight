@@ -445,3 +445,85 @@ test('optional answers, tags, drafts and archived history on Track', async conte
   assert.equal(await button('Remove tag Mosaic').count(), 0)
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 360)
 })
+
+test('measurements preserve journal drafts and handle partial totals, retries and conflicts', async context => {
+  const home = await mkdtemp(join(tmpdir(), 'hindsight-'))
+  context.after(() => rm(home, { recursive: true, force: true }))
+  const server = await start(home)
+  context.after(server.stop)
+  const browser = await chromium.launch({ channel: 'chrome' })
+  context.after(() => browser.close())
+  const page = await browser.newPage({ viewport: { width: 360, height: 800 } })
+  page.setDefaultTimeout(7500)
+  const date = '2030-04-03'
+  const endpoint = server.url + '/api/v1/days/' + date + '/measurements'
+  const seed = async (data: object) => {
+    const response = await page.request.patch(endpoint, { data })
+    assert.equal(response.status(), 200)
+    return response.json()
+  }
+  await seed({ action: 'set', metric: 'steps', value: 0, complete: false })
+  for (const hour of ['07', '18']) {
+    await seed({ action: 'set', metric: 'weight', value: 51, unit: 'kg', observed_at: date + 'T' + hour + ':15:00+02:00' })
+  }
+  await page.goto(server.url + '/#track/' + date)
+  const panel = page.getByRole('region', { name: 'Measurements' })
+  const click = (name: string) => panel.getByRole('button', { name, exact: true }).click()
+  const text = (name: string) => panel.getByText(name, { exact: true }).waitFor()
+  await text('0 steps')
+  await text('No total')
+  assert.equal(await panel.getByText('51 kg').count(), 2)
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 360)
+  const note = page.locator('#note')
+  await note.fill('Unfinished')
+  await click('Confirm steps')
+  await text('manual · Complete')
+  await click('Add calories')
+  const field = panel.getByLabel('Calories eaten (kcal)')
+  await field.fill('540.75')
+  await page.route(endpoint, route => route.fulfill({ status: 503 }), { times: 1 })
+  await click('Save measurement')
+  await panel.getByRole('alert').waitFor()
+  assert.equal(await field.inputValue(), '540.75')
+  await click('Save measurement')
+  await text('540.75 kcal')
+  await text('manual · Partial')
+  await click('Mark food log complete')
+  await panel.getByText('manual · Partial').waitFor({ state: 'hidden' })
+  await click('Edit weight at 07:15:00')
+  await panel.getByRole('spinbutton').fill('52')
+  await click('Save measurement')
+  await text('52 kg')
+  await text('51 kg')
+  assert.equal(await note.inputValue(), 'Unfinished')
+  await page.getByRole('button', { name: 'Save entry' }).click()
+  await page.getByText('Saved.', { exact: true }).waitFor()
+  await page.reload()
+  await text('540.75 kcal')
+  assert.equal(await panel.getByText('manual · Complete').count(), 2)
+  assert.equal(await note.inputValue(), 'Unfinished')
+  // Only the adapter creates imported records. Supply a synthetic conflict
+  // at the browser boundary while exercising real journal operations above.
+  const snapshot = await (await page.request.get(endpoint)).json()
+  const proposed = { ...snapshot.energy, source: 'feed', value: 510, complete: false, id: 99 }
+  let accepted = false
+  await page.route(endpoint, async route => {
+    if (route.request().method() === 'PATCH') {
+      assert.deepEqual(route.request().postDataJSON(), { action: 'accept', id: 99, replace: snapshot.energy.id })
+      accepted = true
+    }
+    await route.fulfill({ json: {
+      ...snapshot, energy: accepted ? proposed : snapshot.energy,
+      pending: accepted ? [] : [proposed], last_import: { energy: date + 'T10:00:00Z' },
+    } })
+  })
+  await click('Refresh measurements')
+  await text('Review food')
+  await click('Replace 540.75 kcal as partial')
+  await text('feed · Partial')
+  await page.reload()
+  await text('510 kcal')
+  assert.equal(await panel.getByText('Review food').count(), 0)
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 360)
+  assert.equal(page.url(), server.url + '/#track/' + date)
+})
