@@ -1,0 +1,220 @@
+use axum::{
+    Router,
+    body::{Body, to_bytes},
+    http::Request,
+};
+use hindsight::{imports, open, router};
+use serde_json::{Value, json};
+use std::{fs, os::unix::fs::PermissionsExt};
+use tower::ServiceExt;
+
+const PATH: &str = "/imports/v1/health";
+const VIEW: &str = "/api/v1/days/2030-04-03/measurements";
+const DAY: &str = "/api/v1/days/2030-04-03";
+
+fn profiles() -> Value {
+    json!([
+        {"token":"a".repeat(64),"steps":{"name":"Counter","alias":"steps","allow_missing":true},
+            "energy":{"name":"Food log","alias":"log"}},
+        {"token":"b".repeat(64),"weight":{"name":"Scale","alias":"scale"}}
+    ])
+}
+
+fn daily() -> Value {
+    json!({"data":{"metrics":[
+        {"name":"step_count","units":"count","data":[{"date":"2030-04-03 00:00:00 +0200","qty":0}]},
+        {"name":"dietary_energy","units":"kcal","data":[{"date":"2030-04-03 00:00:00 +0200","qty":800,"source":"Food log"}]}
+    ]}})
+}
+
+fn weights() -> Value {
+    json!({"data":{"metrics":[
+        {"name":"weight","units":"kg","data":[
+            {"date":"2030-04-03 00:05:00 +0200","qty":61.125,"source":"Scale"},
+            {"date":"2030-04-03 18:02:00 +0200","qty":61.5,"source":"Scale"}]}
+    ]}})
+}
+
+fn post(tag: &str) -> axum::http::request::Builder {
+    Request::post(PATH)
+        .header("Authorization", format!("Bearer {}", tag.repeat(64)))
+        .header("Content-Type", "application/json")
+}
+
+async fn check(app: &Router, req: axum::http::request::Builder, body: String, status: u16) {
+    let res = app
+        .clone()
+        .oneshot(req.body(Body::from(body)).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(res.status(), status);
+    assert!(to_bytes(res.into_body(), 1024).await.unwrap().is_empty());
+}
+
+async fn read(app: &Router, path: &str) -> Value {
+    let res = app
+        .clone()
+        .oneshot(Request::get(path).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200);
+    serde_json::from_slice(&to_bytes(res.into_body(), 16384).await.unwrap()).unwrap()
+}
+
+async fn setup() -> (tempfile::TempDir, Router, Router) {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = open(&dir.path().join("test.sqlite")).await.unwrap();
+    let config = dir.path().join("config");
+    fs::write(&config, profiles().to_string()).unwrap();
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
+    let receiver = imports::router(pool.clone(), &config).unwrap();
+    (dir, receiver, router(pool))
+}
+
+#[tokio::test]
+async fn separate_profiles_accept_retries_and_hold_corrections() {
+    let (_dir, receiver, journal) = setup().await;
+    for _ in 0..2 {
+        check(&receiver, post("a"), daily().to_string(), 204).await;
+        check(&receiver, post("b"), weights().to_string(), 204).await;
+    }
+    let initial = read(&journal, VIEW).await;
+    assert_eq!(initial["steps"]["value"], 0);
+    assert_eq!(initial["steps"]["complete"], false);
+    assert_eq!(initial["energy"]["source"], "log");
+    assert_eq!(initial["weights"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        initial["weights"][0]["observed_at"],
+        "2030-04-03T00:05:00+02:00"
+    );
+    assert_eq!(initial["pending"], json!([]));
+    let mut lower = daily();
+    lower["data"]["metrics"][1]["data"][0]["qty"] = json!(700.5);
+    for _ in 0..2 {
+        check(&receiver, post("a"), lower.to_string(), 204).await;
+        check(
+            &receiver,
+            post("a"),
+            json!({"data":{"metrics":[]}}).to_string(),
+            204,
+        )
+        .await;
+    }
+    let revised = read(&journal, VIEW).await;
+    assert_eq!(revised["energy"], initial["energy"]);
+    assert_eq!(revised["pending"].as_array().unwrap().len(), 1);
+    assert_eq!(revised["pending"][0]["value"], 700.5);
+}
+
+#[tokio::test]
+async fn no_journal_routes_or_unauthorized_writes() {
+    let (_dir, receiver, journal) = setup().await;
+    let header = format!("Bearer {}", "a".repeat(64));
+    let body = daily().to_string();
+    for method in ["GET", "PATCH", "POST"] {
+        for path in ["/", DAY, VIEW, "/api/v1/habits"] {
+            check(
+                &receiver,
+                Request::builder()
+                    .method(method)
+                    .uri(path)
+                    .header("Authorization", &header),
+                json!({"note":"example"}).to_string(),
+                404,
+            )
+            .await;
+        }
+    }
+    check(&journal, post("a"), body.clone(), 404).await;
+    check(&receiver, Request::get(PATH), String::new(), 405).await;
+    for req in [
+        Request::post(PATH),
+        post("c"),
+        post("a").header("Authorization", &header),
+    ] {
+        check(&receiver, req, body.clone(), 401).await;
+    }
+    check(
+        &receiver,
+        Request::post(format!("{PATH}?extra=true")).header("Authorization", &header),
+        body.clone(),
+        400,
+    )
+    .await;
+    check(
+        &receiver,
+        Request::post(PATH)
+            .header("Authorization", &header)
+            .header("Content-Type", "text/plain"),
+        body.clone(),
+        415,
+    )
+    .await;
+    check(
+        &receiver,
+        post("a").header("Content-Encoding", "gzip"),
+        body.clone(),
+        415,
+    )
+    .await;
+    check(&receiver, post("b"), body, 422).await;
+    check(&receiver, post("a"), weights().to_string(), 422).await;
+    assert!(read(&journal, DAY).await["note"].is_null());
+    assert_eq!(read(&journal, VIEW).await["last_import"], json!({}));
+}
+
+#[tokio::test]
+async fn reject_the_entire_request_on_any_invalid_point() {
+    let (_dir, receiver, journal) = setup().await;
+    check(&receiver, post("a"), "{".into(), 400).await;
+    check(&receiver, post("a"), " ".repeat(256 * 1024 + 1), 413).await;
+    let mut many = weights();
+    let sample = many["data"]["metrics"][0]["data"][0].clone();
+    many["data"]["metrics"][0]["data"] = json!(vec![sample; 513]);
+    check(&receiver, post("b"), many.to_string(), 413).await;
+    let before = read(&journal, VIEW).await;
+    for (field, bad) in [
+        ("qty", json!(-1)),
+        ("date", json!("2030-04-03 00:00:00")),
+        ("date", json!("2030-04-03 01:00:00 +0200")),
+        ("source", Value::Null),
+        ("source", json!("other")),
+        ("foodType", json!("extra")),
+    ] {
+        let mut data = daily();
+        data["data"]["metrics"][1]["data"][0][field] = bad;
+        check(&receiver, post("a"), data.to_string(), 422).await;
+    }
+    let original = daily().to_string();
+    for bad in [
+        original.replace("kcal", "kJ"),
+        original.replace("dietary_energy", "active_energy"),
+        original.replace("\"qty\":800", "\"qty\":1,\"qty\":800"),
+        json!({"data":{"metrics":[],"workouts":[]}}).to_string(),
+    ] {
+        check(&receiver, post("a"), bad, 422).await;
+    }
+    assert_eq!(read(&journal, VIEW).await, before);
+}
+
+#[tokio::test]
+async fn require_private_configuration_and_support_rotation() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = open(&dir.path().join("test.sqlite")).await.unwrap();
+    let file = dir.path().join("config");
+    let load = || imports::router(pool.clone(), &file);
+    assert!(load().is_none());
+    fs::write(&file, profiles().to_string()).unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(load().is_none());
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    let mut config = profiles();
+    config[0]["token"] = config[1]["token"].clone();
+    fs::write(&file, config.to_string()).unwrap();
+    assert!(load().is_none());
+    config[0]["token"] = json!("c".repeat(64));
+    fs::write(&file, config.to_string()).unwrap();
+    let rotated = load().unwrap();
+    check(&rotated, post("a"), daily().to_string(), 401).await;
+    check(&rotated, post("c"), daily().to_string(), 204).await;
+}
