@@ -1,4 +1,6 @@
 mod habits;
+mod measurement_api;
+pub mod measurements;
 mod writing;
 
 use axum::{
@@ -30,6 +32,7 @@ pub async fn open(file: &std::path::Path) -> Result<SqlitePool, sqlx::Error> {
         include_str!("../migrations/001_init.sql"),
         include_str!("../migrations/002_habits.sql"),
         include_str!("../migrations/003_writing.sql"),
+        include_str!("../migrations/004_measurements.sql"),
     ];
     let version = sqlx::query_scalar::<_, i64>("PRAGMA user_version")
         .fetch_one(&mut *tx)
@@ -47,6 +50,7 @@ pub async fn open(file: &std::path::Path) -> Result<SqlitePool, sqlx::Error> {
 pub fn router(pool: SqlitePool) -> Router {
     Router::new()
         .merge(habits::routes())
+        .merge(measurement_api::routes())
         .merge(writing::routes())
         .route("/api/v1/days/{day}", get(read).patch(edit))
         .route("/api/v1/comparisons/steps", get(compare))
@@ -169,13 +173,7 @@ async fn edit(
         .await?;
     }
     if let Some(steps) = fields.get("steps") {
-        sqlx::query(
-            "INSERT OR REPLACE INTO steps(day,total,source,complete) VALUES(?,?,'manual',1)",
-        )
-        .bind(&day)
-        .bind(steps.as_i64())
-        .execute(&mut *tx)
-        .await?;
+        measurements::manual_total(&mut tx, &day, "steps", steps.as_i64(), true).await?;
     }
     writing::edit(&mut tx, &day, &body).await?;
     let result = load(&mut tx, &day).await?;
