@@ -14,6 +14,7 @@
 !/Dockerfile
 !/.dockerignore
 !/compose.yaml
+!/compose.uploads.yaml
 !/.github/workflows/compose.yml
 
 # Backend. Source patterns apply to direct children of these directories.

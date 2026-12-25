@@ -8,7 +8,7 @@ public_path() {
     case "$path" in
         .gitignore|README.md|AGENTS.md|CONTRIBUTING.md|.github/pull_request_template.md|\
         .github/workflows/ci.yml|scripts/check-repository.sh|scripts/start.sh|\
-        Dockerfile|.dockerignore|compose.yaml|.github/workflows/compose.yml|\
+        Dockerfile|.dockerignore|compose.yaml|compose.uploads.yaml|.github/workflows/compose.yml|\
         .github/workflows/backend.yml|.github/workflows/frontend.yml|\
         backend/Cargo.toml|backend/Cargo.lock|backend/rust-toolchain.toml|\
         frontend/.node-version|frontend/.npmrc|frontend/package.json|frontend/package-lock.json|\
