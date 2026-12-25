@@ -527,3 +527,104 @@ test('measurements preserve journal drafts and handle partial totals, retries an
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 360)
   assert.equal(page.url(), server.url + '/#track/' + date)
 })
+
+test('Trends loads one range, inspects dates and reloads edits with the same selections', async context => {
+  const home = await mkdtemp(join(tmpdir(), 'hindsight-'))
+  const server = await start(home)
+  context.after(async () => {
+    await server.stop()
+    await rm(home, { recursive: true, force: true })
+  })
+  const browser = await chromium.launch({ channel: 'chrome' })
+  context.after(() => browser.close())
+  const page = await browser.newPage({ viewport: { width: 360, height: 800 }, timezoneId: 'Pacific/Auckland' })
+  page.setDefaultTimeout(7500)
+  await page.clock.setFixedTime(new Date('2024-02-28T12:15:00Z'))
+  const api = server.url + '/api/v1'
+  const day = api + '/days/2024-02-29'
+  assert.ok((await page.request.patch(day, { data: { happiness: 7, steps: 0 } })).ok())
+  const partial = await page.request.patch(api + '/days/2024-02-28/measurements', {
+    data: { action: 'set', metric: 'steps', value: 123, complete: false },
+  })
+  assert.ok(partial.ok())
+  const created = await page.request.post(api + '/habits', {
+    data: { name: 'Fold stars', start_day: '2024-02-28' },
+  })
+  assert.ok(created.ok())
+  const { id } = await created.json()
+  assert.ok((await page.request.put(day + '/habits/' + id, { data: { outcome: 'completed' } })).ok())
+  const requests: string[] = []
+  page.on('request', request => {
+    if (request.url().startsWith(api)) requests.push(request.url())
+  })
+  let respond = () => {}
+  const release = new Promise<void>(resolve => respond = resolve)
+  context.after(() => respond())
+  await page.route(url => url.pathname === '/api/v1/analytics', async route => {
+    await release
+    await route.fulfill({ status: 503 })
+  }, { times: 1 })
+
+  await page.goto(server.url + '/#analytics/2024-02-26/3000')
+  await page.getByRole('link', { name: 'Trends' }).click()
+  await page.getByRole('status').filter({ hasText: 'Loading trends' }).waitFor()
+  respond()
+  await page.getByRole('alert').filter({ hasText: 'Could not load trends' }).waitFor()
+  requests.length = 0
+  await page.getByRole('button', { name: 'Try again' }).click()
+  const details = page.getByRole('table', { name: 'Trend details' })
+  await details.waitFor()
+  assert.deepEqual(requests, [api + '/analytics?start=2024-02-01&end=2024-02-29'])
+  const dailyValues = () => details.locator('tbody td').allTextContents().then(values => values.map(value => value.trim()))
+  assert.deepEqual(await dailyValues(), ['7', '0'])
+  await page.getByText(/1 \/ 29 days · 1 partial · 27 missing/).waitFor()
+  await page.getByLabel('Inspect date').selectOption('27')
+  await details.getByText('123 · Partial', { exact: true }).waitFor()
+  await page.getByLabel('Inspect date').selectOption('28')
+  await details.getByText('0', { exact: true }).waitFor()
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 360)
+  assert.equal(await page.locator('.trend-row svg').count(), 2)
+
+  await page.getByRole('button', { name: 'Fold stars' }).click()
+  await details.getByText('Checked', { exact: true }).waitFor()
+  assert.equal(requests.length, 1)
+  await page.getByRole('button', { name: 'Year', exact: true }).click()
+  await page.getByLabel('Inspect month').waitFor()
+  await details.getByRole('rowheader', { name: 'Month summary' }).waitFor()
+  assert.equal(await page.getByLabel('Inspect month').locator('option').count(), 2)
+  assert.deepEqual(requests, [
+    api + '/analytics?start=2024-02-01&end=2024-02-29',
+    api + '/analytics?start=2024-01-01&end=2024-02-29',
+  ])
+  const monthSummary = details.getByRole('row').filter({ hasText: 'Month summary' })
+  assert.match(await monthSummary.locator('td').nth(1).innerText(), /^0\s+1 \/ 29 days · 1 partial/)
+  let respondSlow = () => {}
+  const releaseSlow = new Promise<void>(resolve => respondSlow = resolve)
+  context.after(() => respondSlow())
+  await page.route(url => url.searchParams.get('start') === '2023-08-30', async route => {
+    const response = await route.fetch()
+    await releaseSlow
+    await route.fulfill({ response }).catch(() => undefined)
+  }, { times: 1 })
+  const slow = page.waitForRequest(url => url.url() === api + '/analytics?start=2023-08-30&end=2024-02-29')
+  await page.getByRole('button', { name: '6 months' }).click()
+  await slow
+  await page.getByRole('button', { name: 'Year', exact: true }).click()
+  await page.getByLabel('Inspect month').waitFor()
+  respondSlow()
+  await details.getByRole('link', { name: /29 Feb/ }).click()
+  await page.locator('#note:enabled').waitFor()
+  assert.equal(await page.getByLabel('Choose a day').inputValue(), '2024-02-29')
+  await page.locator('#rating').selectOption('8')
+  await page.getByRole('button', { name: 'Save entry' }).click()
+  await page.getByText('Saved.', { exact: true }).waitFor()
+  await page.reload()
+  await page.getByRole('link', { name: 'Analytics', exact: true }).click()
+  await details.getByRole('row').filter({ has: page.getByRole('link', { name: /29 Feb/ }) })
+    .getByRole('cell', { name: '8', exact: true }).waitFor()
+  assert.equal(await page.getByRole('button', { name: 'Year', exact: true }).getAttribute('aria-pressed'), 'true')
+  assert.equal(await page.getByRole('button', { name: 'Fold stars' }).getAttribute('aria-pressed'), 'true')
+  assert.equal(await page.getByLabel('Inspect month').inputValue(), '1')
+  await page.getByRole('link', { name: 'Weekly' }).click()
+  await page.locator('figure svg').waitFor()
+})
