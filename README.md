@@ -110,6 +110,26 @@ For a native test, set `HINDSIGHT_IMPORT_CONFIG` to an absolute path outside the
 
 Requests are limited to 256 KiB and 512 points. A successful request returns 204 with no body. A conflicting reading awaits review on Track. Missing data leaves saved values alone. Failed validation rejects the whole request.
 
+## Optional HTTPS uploads with Compose
+
+This opt-in configuration is for a trusted private network on Linux. Only the import service publishes an additional port. The journal stays at `127.0.0.1:3000` and uses the same Compose volume. Never run the container-only flags directly on the host. Phone compatibility, network isolation and certificate trust need verification on your devices before live use.
+
+1. Back up the journal. Reserve stable private IPv4 addresses for the laptop and phone on the trusted network. Keep the guest network isolated and router port forwarding off. Restrict access to the phone in the network firewall. [Docker port publishing](https://docs.docker.com/engine/network/port-publishing/) can affect firewall behavior. The listener also checks the actual TCP peer and requires a separate bearer credential. A proxy or network that rewrites the phone address may prevent access. Do not allow the gateway as a workaround.
+2. Choose a stable local hostname resolving to the laptop's reserved address. Obtain a server certificate for that hostname from an issuer trusted by both devices. Use a matching DNS subject alternative name, a current validity period and server authentication usage. See [Apple's certificate requirements](https://support.apple.com/en-us/103769). For a private issuer, verify the root fingerprint separately before trusting the public root. On Linux use a dedicated CA file with `curl --cacert`. On iPhone install the verified public certificate profile and check **Settings → General → About → Certificate Trust Settings** per [Apple's trust guide](https://support.apple.com/en-us/102390). Trusting a root has device-wide effects. Keep the issuer's private key offline. Never bypass verification.
+3. Put three files in a private directory outside the checkout. Use `chain.pem` for the server certificate followed by intermediates, `key.pem` for its unencrypted PEM key and `profiles.json` for the upload profiles described above. Only these files are mounted, read-only. The container runs as UID 10001. Give that UID read access to the files, with mode 0400 for the key and profiles. Check host UID mappings and SELinux labeling if access is denied. Avoid exposing the directory to other users.
+4. Set `HINDSIGHT_UPLOAD_DIR` to the absolute directory path, `HINDSIGHT_UPLOAD_BIND` to the laptop's private IPv4 and `HINDSIGHT_UPLOAD_PEER` to the phone's private IPv4 in the shell. Keep these settings outside Git. Start with a synthetic test profile. Run from the repository root.
+
+```sh
+docker compose -f compose.yaml -f compose.uploads.yaml config --quiet
+docker compose -f compose.yaml -f compose.uploads.yaml up -d --build
+docker compose -f compose.yaml -f compose.uploads.yaml port journal 3000
+docker compose -f compose.yaml -f compose.uploads.yaml port journal 3443
+```
+
+Check that the first mapping is loopback and the second uses only the chosen address. From the permitted phone, verify HTTPS without a certificate warning. Use `https://<local-hostname>:3443/imports/v1/health`. Check that POST without credentials returns 401, a valid synthetic POST returns 204, a repeat leaves one reading and requests for the journal or its APIs return 404 on this port. Verify that port 3000 is unreachable from the phone and that a guest device cannot establish a connection to either service. Stop if any boundary fails.
+
+After a restart, repeat the checks. To rotate credentials or renew certificates, replace the private files and recreate with both Compose files and `up -d --force-recreate`. Verify old credentials fail. To disable uploads, run `docker compose -f compose.yaml up -d --force-recreate` with the same project name. Verify port 3443 is gone, the journal still opens locally and the data is intact. Remove any temporary certificate trust when the trial ends.
+
 ## Local storage and backups
 
 SQLite stores the journal at `~/.local/share/hindsight/journal.sqlite`. Keep your home directory, settings, backups and exports outside the checkout. The file contains private text and readings.

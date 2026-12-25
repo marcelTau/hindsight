@@ -71,3 +71,51 @@ jobs:
           docker compose -p recovered up -d
           check_entry
           test -z "$(git status --porcelain --untracked-files=all)"
+      - name: Check isolated HTTPS uploads, restart and rollback
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker compose -p recovered down
+          export HINDSIGHT_UPLOAD_DIR="$(mktemp -d)"
+          export HINDSIGHT_UPLOAD_BIND=127.0.0.1
+          export HINDSIGHT_UPLOAD_PEER="$(docker network inspect journal-ci_default --format '{{(index .IPAM.Config 0).Gateway}}')"
+          export COMPOSE_FILE=compose.yaml:compose.uploads.yaml
+          trap 'docker compose down; rm -rf "$HINDSIGHT_UPLOAD_DIR"' EXIT
+          umask 077
+          openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 \
+            -subj '/CN=upload.test' -addext 'subjectAltName=DNS:upload.test' \
+            -keyout "$HINDSIGHT_UPLOAD_DIR/key.pem" -out "$HINDSIGHT_UPLOAD_DIR/chain.pem"
+          token=$(openssl rand -hex 32)
+          printf '[{"token":"%s","steps":{"name":"Counter","alias":"counter"}}]' "$token" > "$HINDSIGHT_UPLOAD_DIR/profiles.json"
+          printf 'Authorization: Bearer %s\n' "$token" > "$HINDSIGHT_UPLOAD_DIR/auth"
+          chmod 644 "$HINDSIGHT_UPLOAD_DIR/chain.pem"
+          sudo chown 10001:10001 "$HINDSIGHT_UPLOAD_DIR"/{key.pem,profiles.json}
+          docker compose up -d --no-build --force-recreate
+          test "$(docker compose port journal 3000)" = 127.0.0.1:3000
+          test "$(docker compose port journal 3443)" = 127.0.0.1:3443
+          # Reach the container from the Linux bridge gateway, with a matching test SAN.
+          ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$(docker compose ps -q journal)")
+          base=https://upload.test:3443
+          endpoint=$base/imports/v1/health
+          body='{"data":{"metrics":[{"name":"step_count","units":"count","data":[{"date":"2030-04-03 00:00:00 +0200","qty":33,"source":"Counter"}]}]}}'
+          upload_status() {
+            curl --noproxy '*' --cacert "$HINDSIGHT_UPLOAD_DIR/chain.pem" --resolve "upload.test:3443:$ip" \
+              --max-time 8 --retry 5 --retry-connrefused -sS -o /dev/null -w '%{http_code}' "$@"
+          }
+          test "$(upload_status --json "$body" "$endpoint")" = 401
+          test "$(upload_status -H 'Authorization: Bearer invalid' --json "$body" "$endpoint")" = 401
+          test "$(upload_status -H "@$HINDSIGHT_UPLOAD_DIR/auth" "$base/")" = 404
+          test "$(upload_status -H "@$HINDSIGHT_UPLOAD_DIR/auth" "$base/api/v1/days/2030-04-03")" = 404
+          test "$(upload_status -H "@$HINDSIGHT_UPLOAD_DIR/auth" --json "$body" "$endpoint")" = 204
+          docker compose restart journal
+          test "$(upload_status -H "@$HINDSIGHT_UPLOAD_DIR/auth" --json "$body" "$endpoint")" = 204
+          curl -fsS http://127.0.0.1:3000/api/v1/days/2030-04-03/measurements | jq -e '.steps.value == 33 and .pending == []'
+          # A trusted certificate does not bypass the IP allowlist.
+          HINDSIGHT_UPLOAD_PEER=127.0.0.1 docker compose up -d --no-build --force-recreate
+          curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:3000/ >/dev/null
+          ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$(docker compose ps -q journal)")
+          if upload_status --json "$body" "$endpoint" >/dev/null 2>&1; then exit 1; fi
+          unset COMPOSE_FILE
+          docker compose up -d --no-build --force-recreate
+          test -z "$(docker compose port journal 3443 2>/dev/null || true)"
+          curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:3000/api/v1/days/2030-04-03 | jq -e '.steps.total == 33'

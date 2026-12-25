@@ -1,0 +1,31 @@
+# Opt in explicitly alongside compose.yaml. No host paths or addresses in Git.
+services:
+  journal:
+    command: ["--https-imports"]
+    ports:
+      - target: 3443
+        published: "3443"
+        host_ip: "${HINDSIGHT_UPLOAD_BIND:?Set the host private IPv4 address}"
+        protocol: tcp
+    environment:
+      HINDSIGHT_UPLOAD_BIND: "${HINDSIGHT_UPLOAD_BIND:?Missing upload address}"
+      HINDSIGHT_UPLOAD_PEER: "${HINDSIGHT_UPLOAD_PEER:?Set the phone private IPv4 address}"
+    volumes:
+      - type: bind
+        source: "${HINDSIGHT_UPLOAD_DIR:?Set the private directory}/profiles.json"
+        target: /run/profiles.json
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${HINDSIGHT_UPLOAD_DIR:?Set the private directory}/chain.pem"
+        target: /run/chain.pem
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${HINDSIGHT_UPLOAD_DIR:?Set the private directory}/key.pem"
+        target: /run/key.pem
+        read_only: true
+        bind:
+          create_host_path: false

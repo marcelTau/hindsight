@@ -1,3 +1,5 @@
+mod upload_tls;
+
 use axum::{
     Router,
     body::Bytes,
@@ -76,28 +78,41 @@ fn frontend(mut app: Router) -> std::io::Result<Router> {
     Ok(app.route("/", get(move || async move { axum::response::Html(html) })))
 }
 
-fn listen_address() -> Result<(&'static str, u16), &'static str> {
+fn listeners() -> Result<((&'static str, u16), bool), &'static str> {
     let args: Vec<_> = env::args().skip(1).collect();
     match args.as_slice() {
-        [] => Ok(("127.0.0.1", 3000)),
+        [] => Ok((("127.0.0.1", 3000), false)),
         // Docker forwards connections to the container's network interface.
         // Compose restricts the published host port to loopback.
-        [flag] if flag == "--container" => Ok(("0.0.0.0", 3000)),
-        [flag, value] if flag == "--port" => {
-            Ok(("127.0.0.1", value.parse().map_err(|_| "Invalid port")?))
+        [flag] if flag == "--container" => Ok((("0.0.0.0", 3000), false)),
+        [flag, mode] if flag == "--container" && mode == "--https-imports" => {
+            Ok((("0.0.0.0", 3000), true))
         }
+        [flag, value] if flag == "--port" => Ok((
+            ("127.0.0.1", value.parse().map_err(|_| "Invalid port")?),
+            false,
+        )),
         _ => Err("Usage: hindsight [--port PORT]"),
     }
 }
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), &'static str> {
-    let bind = listen_address()?;
+    let (bind, https) = listeners()?;
     let path = database_path().map_err(|_| "Cannot prepare local storage")?;
     let pool = hindsight::open(&path)
         .await
         .map_err(|_| "Cannot open journal")?;
+    let uploads = if https {
+        let router =
+            hindsight::imports::router(pool.clone(), std::path::Path::new("/run/profiles.json"))
+                .ok_or("Invalid private import configuration")?;
+        Some((upload_tls::listen().await?, router))
+    } else {
+        None
+    };
     let imports = match env::var_os("HINDSIGHT_IMPORT_CONFIG") {
+        Some(_) if https => return Err("Cannot combine HTTP and HTTPS import configurations"),
         None => None,
         Some(file) => {
             let router = hindsight::imports::router(pool.clone(), &PathBuf::from(file))
@@ -135,7 +150,12 @@ async fn main() -> Result<(), &'static str> {
     }));
     println!("{url}");
     let journal = axum::serve(listener, app);
-    if let Some((listener, router)) = imports {
+    if let Some((listener, router)) = uploads {
+        tokio::select! {
+            result = journal => result.map_err(|_| "Server failed"),
+            result = axum::serve(listener,router) => result.map_err(|_| "HTTPS upload server failed"),
+        }
+    } else if let Some((listener, router)) = imports {
         tokio::select! {
             result = journal => result.map_err(|_| "Server failed"),
             result = axum::serve(listener, router) => result.map_err(|_| "Import server failed"),
