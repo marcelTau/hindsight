@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte'
-  import { route, weekStart } from './lib/navigation.ts'
+  import { route, trackLink, weekStart } from './lib/navigation.ts'
   import { request } from './lib/live.ts'
   import type { Definition, HabitWeek } from './lib/journal.ts'
   import WritingFields from './lib/WritingFields.svelte'
@@ -8,6 +8,8 @@
   import Measurements from './lib/Measurements.svelte'
   import Habits from './lib/Habits.svelte'
   import Chart from './lib/Chart.svelte'
+  import Trends from './lib/Trends.svelte'
+  import { trendsLink, type TrendRoute } from './lib/trends.ts'
   import { changes, label, maxSteps, shift, type Journal, type Week, type Day } from './lib/journal.ts'
 
   let { journal }: { journal: Journal } = $props()
@@ -26,6 +28,8 @@
   let start = $state(weekStart(today))
 
   let analytics = $state(false)
+  let trendState = $state<TrendRoute>()
+  let trendReturn = $state<string>()
   let selected = $state(today)
   let writing = $state<Writing>({ tags: [], reflections: [], tag: '' })
   let question = $state({ id: 0, wording: '' })
@@ -99,7 +103,14 @@
     const next = route(location.hash, today)
     analytics = next.analytics
     try {
-      if (next.analytics) {
+      if ('trends' in next && next.trends) {
+        const refreshHeading = !trendState
+        trendState = next.trends
+        trendReturn = trendsLink(next.trends)
+        if (!refreshHeading) focus = false
+      } else if (next.analytics) {
+        trendState = undefined
+        trendReturn = undefined
         start = next.start
         applied = next.threshold
         threshold = String(applied)
@@ -116,6 +127,8 @@
           await options
         }
       } else {
+        trendState = undefined
+        if (next.back) trendReturn = next.back
         selected = next.day
         if (selected < start || selected > shift(start, 6)) start = weekStart(selected)
         const draft = drafts.get(selected)
@@ -180,13 +193,21 @@
     <path d="M6 22h20M8 18a8 8 0 0 1 16 0M12 18a4 4 0 0 1 8 0" fill="none" stroke="#fff9dc" stroke-width="2"/>
   </svg>Hindsight</strong>
   <nav aria-label="Journal">
-    <a href="#track/{selected}" aria-current={!analytics ? 'page' : undefined}>Track</a>
-    <a href={reviewLink(start, applied)} aria-current={analytics ? 'page' : undefined}>Analytics</a>
+    <a href={trackLink(selected, trendReturn)} aria-current={!analytics ? 'page' : undefined}>Track</a>
+    <a href={trendReturn ?? reviewLink(start, applied)} aria-current={analytics ? 'page' : undefined}>Analytics</a>
   </nav>
 </header>
 
 <main>
   {#if analytics}
+    <nav class="analytics-views" aria-label="Analytics views">
+      <a href={reviewLink(start, applied)} aria-current={!trendState ? 'page' : undefined}>Weekly</a>
+      <a href={trendReturn ?? '#analytics/trends'} aria-current={trendState ? 'page' : undefined}>Trends</a>
+    </nav>
+  {/if}
+  {#if trendState}
+    <Trends view={trendState} {today} bind:heading={title}/>
+  {:else if analytics}
     <section aria-label="Weekly review">
       <div class="line">
         <h1 tabindex="-1" bind:this={title}>Weekly review</h1>
@@ -289,7 +310,7 @@
             const day = input.value
             const valid = day && input.validity.valid
             input.value = selected
-            if (valid) location.hash = '#track/' + day
+            if (valid) location.hash = trackLink(day, trendReturn)
           }}/>
       </div>
       {#if entry}
@@ -348,3 +369,9 @@
     <p role="alert">{error} <button onclick={() => navigate()}>Try again</button></p>
   {/if}
 </main>
+
+<style>
+  .analytics-views { margin-bottom: 20px; border-bottom: var(--rule); }
+  .analytics-views a { border-radius: 0; border-bottom: 2px solid transparent; padding: 8px 14px; }
+  .analytics-views a[aria-current] { color: var(--green); background: transparent; border-color: var(--green); }
+</style>

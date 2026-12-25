@@ -1,4 +1,5 @@
 import { maxSteps, shift } from './journal.ts'
+import { trendsRoute, validDay } from './trends.ts'
 
 export function weekStart(day: string) {
   const weekday = new Date(day + 'T00:00:00Z').getUTCDay()
@@ -6,20 +7,27 @@ export function weekStart(day: string) {
   return monday > '9999-12-25' ? '9999-12-25' : monday
 }
 
-function valid(day: string) {
-  return /^\d{4}-\d{2}-\d{2}$/.test(day) && day >= '0001-01-01'
-    && Number.isFinite(Date.parse(day)) && shift(day, 0) === day
+export function trackLink(day: string, from?: string) {
+  return '#track/' + day + (from ? '?' + new URLSearchParams({ from }) : '')
 }
 
 export function route(hash: string, today: string) {
-  const [page, day, filter, habit] = hash.split('/')
+  const [path, query] = hash.split('?')
+  const [page, day, filter, habit] = path.split('/')
+  if (path === '#analytics/trends') {
+    return { analytics: true as const, trends: trendsRoute(hash, today) }
+  }
   if (page === '#analytics') {
     return {
       analytics: true as const,
       habit: /^[1-9]\d*$/.test(habit) && Number.isSafeInteger(Number(habit)) ? Number(habit) : undefined,
-      start: valid(day) && day <= '9999-12-25' ? day : weekStart(today),
+      start: validDay(day) && day <= '9999-12-25' ? day : weekStart(today),
       threshold: /^\d+$/.test(filter) && Number(filter) <= maxSteps ? Number(filter) : 5000,
     }
   }
-  return { analytics: false as const, day: page === '#track' && valid(day) ? day : today }
+  const back = page === '#track' ? new URLSearchParams(query).get('from') : null
+  return {
+    analytics: false as const, day: page === '#track' && validDay(day) ? day : today,
+    ...(back?.split('?')[0] === '#analytics/trends' ? { back } : {}),
+  }
 }
