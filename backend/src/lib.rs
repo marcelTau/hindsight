@@ -1,3 +1,4 @@
+mod analytics;
 mod habits;
 pub mod imports;
 mod measurement_api;
@@ -50,6 +51,7 @@ pub async fn open(file: &std::path::Path) -> Result<SqlitePool, sqlx::Error> {
 
 pub fn router(pool: SqlitePool) -> Router {
     Router::new()
+        .merge(analytics::routes())
         .merge(habits::routes())
         .merge(measurement_api::routes())
         .merge(writing::routes())
