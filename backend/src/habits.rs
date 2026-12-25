@@ -42,7 +42,7 @@ fn name(value: &Value) -> Result<&str, Error> {
         .ok_or_else(|| invalid("name"))
 }
 
-fn definition(row: &SqliteRow) -> Result<Value, Error> {
+pub(super) fn definition(row: &SqliteRow) -> Result<Value, Error> {
     Ok(json!({
         "id":row.try_get::<i64,_>("id")?,
         "name":row.try_get::<String,_>("name")?,
