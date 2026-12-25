@@ -97,6 +97,17 @@ async fn main() -> Result<(), &'static str> {
     let pool = hindsight::open(&path)
         .await
         .map_err(|_| "Cannot open journal")?;
+    let imports = match env::var_os("HINDSIGHT_IMPORT_CONFIG") {
+        None => None,
+        Some(file) => {
+            let router = hindsight::imports::router(pool.clone(), &PathBuf::from(file))
+                .ok_or("Invalid private import configuration")?;
+            let listener = tokio::net::TcpListener::bind(("127.0.0.1", 3001))
+                .await
+                .map_err(|_| "Cannot bind import listener")?;
+            Some((listener, router))
+        }
+    };
     let app = frontend(hindsight::router(pool)).map_err(|_| "Build frontend/dist before launch")?;
     let listener = tokio::net::TcpListener::bind(bind)
         .await
@@ -123,7 +134,13 @@ async fn main() -> Result<(), &'static str> {
         }
     }));
     println!("{url}");
-    axum::serve(listener, app)
-        .await
-        .map_err(|_| "Server failed")
+    let journal = axum::serve(listener, app);
+    if let Some((listener, router)) = imports {
+        tokio::select! {
+            result = journal => result.map_err(|_| "Server failed"),
+            result = axum::serve(listener, router) => result.map_err(|_| "Import server failed"),
+        }
+    } else {
+        journal.await.map_err(|_| "Server failed")
+    }
 }

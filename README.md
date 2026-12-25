@@ -98,6 +98,18 @@ With both builds complete and Google Chrome installed, run the checks from the r
 (cd frontend && npm run format && npm run typecheck && npm run lint && npm test)
 ```
 
+## Local import testing
+
+The optional receiver listens separately on `127.0.0.1:3001`. Leave it disabled for normal use. This development listener uses HTTP on loopback. Keep it off the network and use only synthetic data. No port forwarding or phone setup is needed.
+
+For a native test, set `HINDSIGHT_IMPORT_CONFIG` to an absolute path outside the checkout before starting the server. Use a private JSON file with permissions 0600. The file contains an array of one or two profiles.
+
+* Each profile needs a distinct `token` of 32 random bytes encoded as 64 hex characters. Keep credentials out of the repository, command line and logs. Restart after replacing a token to revoke the old one. Unset the variable and restart to disable imports.
+* A daily profile accepts `steps`, `energy` or both. A separate profile accepts only `weight`. Each of those keys maps to an object containing the exact source `name` and a stable `alias` for display. Use up to 64 letters, digits, underscores or hyphens. The alias `manual` is reserved. The optional `allow_missing` flag defaults to false. Enable it only for a verified single-source summary that omits its source.
+* Send JSON v2 health metrics to `POST /imports/v1/health` using an Authorization bearer header. Use daily midnight totals for step count in counts and dietary energy in kcal. Send individual weight readings in kg or lb. See the invented request examples in [the receiver tests](backend/tests/imports.rs).
+
+Requests are limited to 256 KiB and 512 points. A successful request returns 204 with no body. A conflicting reading awaits review on Track. Missing data leaves saved values alone. Failed validation rejects the whole request.
+
 ## Local storage and backups
 
 SQLite stores the journal at `~/.local/share/hindsight/journal.sqlite`. Keep your home directory, settings, backups and exports outside the checkout. The file contains private text and readings.
