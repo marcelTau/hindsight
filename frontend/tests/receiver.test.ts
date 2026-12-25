@@ -7,13 +7,18 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import test from 'node:test'
+import { chromium } from 'playwright-core'
 
-test('the optional receiver and journal use separate listeners', async () => {
+test('isolated uploads reach Track and survive corrections and replay', async () => {
   const home = await mkdtemp(join(tmpdir(), 'hindsight-import-'))
   const config = join(home, 'profiles')
   const token = randomBytes(32).toString('hex')
+  const scaleToken = randomBytes(32).toString('hex')
   try {
-    await writeFile(config, JSON.stringify([{ token, steps: { name: 'Counter', alias: 'counter' } }]), { mode: 0o600 })
+    await writeFile(config, JSON.stringify([
+      { token, steps: { name: 'Counter', alias: 'counter' }, energy: { name: 'Log', alias: 'food' } },
+      { token: scaleToken, weight: { name: 'Scale', alias: 'scale' } },
+    ]), { mode: 0o600 })
     const child = spawn('./target/debug/hindsight', ['--port', '0'], {
       cwd: '../backend',
       env: { HOME: home, HINDSIGHT_IMPORT_CONFIG: config },
@@ -31,20 +36,75 @@ test('the optional receiver and journal use separate listeners', async () => {
       const receiver = 'http://127.0.0.1:3001'
       const upload = '/imports/v1/health'
       const view = '/api/v1/days/2030-04-03/measurements'
-      const body = JSON.stringify({ data: { metrics: [{
-        name: 'step_count', units: 'count',
-        data: [{ date: '2030-04-03 00:00:00 +0200', qty: 33, source: 'Counter' }],
+      const date = '2030-04-03 00:00:00 +0200'
+      const daily = (calories: number) => JSON.stringify({ data: { metrics: [
+        { name: 'step_count', units: 'count', data: [{ date, qty: 33, source: 'Counter' }] },
+        { name: 'dietary_energy', units: 'kcal', data: [{ date, qty: calories, source: 'Log' }] },
+      ] } })
+      const body = daily(800)
+      const weights = JSON.stringify({ data: { metrics: [{
+        name: 'weight', units: 'kg', data: [
+          { date: '2030-04-03 00:05:00 +0200', qty: 61.125, source: 'Scale' },
+          { date: '2030-04-03 18:02:00 +0200', qty: 61.5, source: 'Scale' },
+        ],
       }] } })
       const headers = { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token }
-      const post = (url: string) => fetch(url, { method: 'POST', headers, body, redirect: 'error' })
+      const post = (url: string, payload = body, credential = token) => fetch(url, {
+        method: 'POST', body: payload, redirect: 'error',
+        headers: { ...headers, Authorization: 'Bearer ' + credential },
+      })
       assert.equal((await fetch(receiver + view, { headers, redirect: 'error' })).status, 404)
       assert.equal((await post(journal + upload)).status, 404)
       assert.equal((await fetch(receiver + upload, { method: 'POST', body })).status, 401)
-      for (let i = 0; i < 2; i++) assert.equal((await post(receiver + upload)).status, 204)
+      for (let i = 0; i < 2; i++) {
+        assert.equal((await post(receiver + upload)).status, 204)
+        assert.equal((await post(receiver + upload, weights, scaleToken)).status, 204)
+      }
       const result = await (await fetch(journal + view)).json()
       assert.equal(result.steps.value, 33)
       assert.equal(result.steps.complete, false)
+      assert.equal(result.weights.length, 2)
       assert.deepEqual(result.pending, [])
+
+      const browser = await chromium.launch({ channel: 'chrome' })
+      try {
+        const page = await browser.newPage({ timezoneId: 'America/Los_Angeles' })
+        page.setDefaultTimeout(7500)
+        await page.goto(journal + '/#track/2030-04-03')
+        const panel = page.getByRole('region', { name: 'Measurements' })
+        const see = (text: string) => panel.getByText(text, { exact: true }).waitFor()
+        const click = (name: string) => panel.getByRole('button', { name, exact: true }).click()
+        await see('33 steps')
+        await see('61.125 kg')
+        await see('61.5 kg')
+        await see('00:05:00 · scale')
+        await see('800 kcal')
+        await click('Confirm steps')
+        await see('counter · Complete')
+        await click('Mark food log complete')
+        await see('food · Complete')
+
+        await page.locator('#note').fill('Draft')
+        assert.equal((await post(receiver + upload, daily(700.5))).status, 204)
+        await click('Refresh measurements')
+        await see('Review food')
+        await click('Replace 800 kcal as partial')
+        await see('700.5 kcal')
+        await see('food · Partial')
+        assert.equal(await page.locator('#note').inputValue(), 'Draft')
+        await page.getByLabel('Daily steps').fill('45')
+        await page.getByRole('button', { name: 'Save entry' }).click()
+        await page.getByText('Saved.', { exact: true }).waitFor()
+        assert.equal((await post(receiver + upload)).status, 204)
+        await page.reload()
+        await see('700.5 kcal')
+        await see('45 steps')
+        await see('manual · Complete')
+        assert.equal(await panel.getByText('Review food', { exact: true }).count(), 0)
+        assert.equal(await page.locator('#note').inputValue(), 'Draft')
+      } finally {
+        await browser.close()
+      }
     } finally {
       lines.close()
       child.kill()
