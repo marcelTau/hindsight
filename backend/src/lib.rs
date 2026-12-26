@@ -1,4 +1,5 @@
 mod analytics;
+mod events;
 mod habits;
 pub mod imports;
 mod measurement_api;
@@ -8,7 +9,7 @@ mod writing;
 use axum::{
     Json, Router,
     extract::{Path, Query, State, rejection::JsonRejection},
-    http::StatusCode,
+    http::{StatusCode, Uri},
     response::{IntoResponse, Response},
     routing::get,
 };
@@ -35,6 +36,7 @@ pub async fn open(file: &std::path::Path) -> Result<SqlitePool, sqlx::Error> {
         include_str!("../migrations/002_habits.sql"),
         include_str!("../migrations/003_writing.sql"),
         include_str!("../migrations/004_measurements.sql"),
+        include_str!("../migrations/005_events.sql"),
     ];
     let version = sqlx::query_scalar::<_, i64>("PRAGMA user_version")
         .fetch_one(&mut *tx)
@@ -52,6 +54,7 @@ pub async fn open(file: &std::path::Path) -> Result<SqlitePool, sqlx::Error> {
 pub fn router(pool: SqlitePool) -> Router {
     Router::new()
         .merge(analytics::routes())
+        .merge(events::routes())
         .merge(habits::routes())
         .merge(measurement_api::routes())
         .merge(writing::routes())
@@ -92,6 +95,34 @@ fn date(value: &str, field: &str) -> Result<NaiveDate, Error> {
         .ok()
         .filter(|d| value.len() == 10 && !value.starts_with("0000") && d.to_string() == value)
         .ok_or_else(|| invalid(field))
+}
+
+fn requested_range(uri: &Uri) -> Result<(NaiveDate, NaiveDate), Error> {
+    const MAX_DAYS: i64 = 3660;
+
+    if uri
+        .query()
+        .is_some_and(|query| !query.is_empty() && query.split('&').any(|pair| !pair.contains('=')))
+    {
+        return Err(invalid("query"));
+    }
+    let Query(params) =
+        Query::<Vec<(String, String)>>::try_from_uri(uri).map_err(|_| invalid("query"))?;
+    let mut start = None;
+    let mut end = None;
+    for (key, value) in params {
+        match key.as_str() {
+            "start" if start.is_none() => start = Some(date(&value, &key)?),
+            "end" if end.is_none() => end = Some(date(&value, &key)?),
+            _ => return Err(invalid(&key)),
+        }
+    }
+    let start = start.ok_or_else(|| invalid("start"))?;
+    let end = end.ok_or_else(|| invalid("end"))?;
+    if !(0..MAX_DAYS).contains(&(end - start).num_days()) {
+        return Err(invalid("end"));
+    }
+    Ok((start, end))
 }
 
 type Reply = Result<Json<Value>, Error>;

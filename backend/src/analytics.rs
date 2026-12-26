@@ -1,48 +1,14 @@
 use std::collections::HashMap;
 
-use axum::{
-    Json, Router,
-    extract::{Query, State},
-    http::Uri,
-    routing::get,
-};
-use chrono::NaiveDate;
+use axum::{Json, Router, extract::State, http::Uri, routing::get};
 use serde::Serialize;
 use serde_json::json;
 use sqlx::{Row, SqlitePool};
 
-use crate::{Error, Reply, date, habits, invalid};
-
-const MAX_DAYS: i64 = 3660;
+use crate::{Reply, habits, requested_range};
 
 pub(super) fn routes() -> Router<SqlitePool> {
     Router::new().route("/api/v1/analytics", get(read))
-}
-
-fn requested_range(uri: &Uri) -> Result<(NaiveDate, NaiveDate), Error> {
-    if uri
-        .query()
-        .is_some_and(|query| !query.is_empty() && query.split('&').any(|pair| !pair.contains('=')))
-    {
-        return Err(invalid("query"));
-    }
-    let Query(params) =
-        Query::<Vec<(String, String)>>::try_from_uri(uri).map_err(|_| invalid("query"))?;
-    let mut start = None;
-    let mut end = None;
-    for (key, value) in params {
-        match key.as_str() {
-            "start" if start.is_none() => start = Some(date(&value, &key)?),
-            "end" if end.is_none() => end = Some(date(&value, &key)?),
-            _ => return Err(invalid(&key)),
-        }
-    }
-    let start = start.ok_or_else(|| invalid("start"))?;
-    let end = end.ok_or_else(|| invalid("end"))?;
-    if !(0..MAX_DAYS).contains(&(end - start).num_days()) {
-        return Err(invalid("end"));
-    }
-    Ok((start, end))
 }
 
 #[derive(Default, Serialize)]
