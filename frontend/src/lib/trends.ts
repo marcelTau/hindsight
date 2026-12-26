@@ -5,6 +5,10 @@ export const presets = [
   ['3-months', '3 months'], ['6-months', '6 months'], ['custom', 'Custom'],
 ] as const
 
+export const smoothingChoices = [
+  ['auto', 'Automatic'], ['raw', 'Raw'], ['7', '7 days'], ['14', '14 days'], ['30', '30 days'],
+] as const
+
 export const metrics = {
   happiness: { name: 'Happiness', unit: '/ 10', color: '#166557' },
   steps: { name: 'Steps', unit: 'steps', color: '#905224' },
@@ -14,10 +18,13 @@ export const metrics = {
 
 export type Metric = keyof typeof metrics
 type Preset = typeof presets[number][0]
+export type Smoothing = typeof smoothingChoices[number][0]
+export type Aggregation = 'daily' | 'monthly' | 7 | 14 | 30
 export type Range = { start: string, end: string }
 export type TrendRoute = {
   preset: Preset, anchor: string, offset: number, range: Range,
   metrics: Metric[], habits: number[], focus?: string,
+  smoothing: Smoothing, scale: 'original' | 'relative', baseline?: Range,
 }
 type Total = { value: number, complete: boolean }
 export type Weight = { value: number, unit: 'kg' | 'lb' }
@@ -98,10 +105,14 @@ export function trendsRoute(hash: string, today: string): TrendRoute {
   const range = preset === 'custom' ? (validRange(custom) ? custom : presetRange('month', anchor)!)
     : presetRange(preset, anchor, offset)
   const bounds = range ?? presetRange(preset === 'custom' ? 'month' : preset, anchor)!
+  const smoothing = smoothingChoices.find(([id]) => id === params.get('smooth'))?.[0] ?? 'auto'
+  const baseline = { start: params.get('base-start') ?? '', end: params.get('base-end') ?? '' }
   return {
     preset, anchor, offset: range && preset !== 'custom' ? offset : 0, range: bounds,
     metrics: parsedMetrics, habits, focus: validDay(focus) && focus >= bounds.start && focus <= bounds.end
       ? focus : undefined,
+    smoothing, scale: params.get('scale') === 'relative' ? 'relative' : 'original',
+    baseline: validRange(baseline) ? baseline : undefined,
   }
 }
 
@@ -116,6 +127,12 @@ export function trendsLink(state: TrendRoute) {
   params.set('metrics', state.metrics.join(','))
   if (state.habits.length) params.set('habits', state.habits.join(','))
   if (state.focus) params.set('day', state.focus)
+  if (state.smoothing !== 'auto') params.set('smooth', state.smoothing)
+  if (state.scale === 'relative') params.set('scale', state.scale)
+  if (state.baseline) {
+    params.set('base-start', state.baseline.start)
+    params.set('base-end', state.baseline.end)
+  }
   return '#analytics/trends?' + params
 }
 
@@ -134,6 +151,70 @@ export function adjacent(state: TrendRoute, direction: -1 | 1): TrendRoute | und
 
 export const rangeLabel = (day: string) => label(day, { day: 'numeric', month: 'short', year: 'numeric' })
 export const monthLabel = (day: string) => label(day, { month: 'long', year: 'numeric' })
+export const inspectorLabel = (day: string, crossYear: boolean) => label(day, {
+  weekday: 'short', day: 'numeric', month: 'short', ...(crossYear ? { year: 'numeric' } : {}),
+})
+export const axisDate = (key: string, monthly: boolean, crossYear: boolean) =>
+  label(monthly ? key + '-01' : key, {
+    month: 'short', ...(!monthly ? { day: 'numeric' } : {}), ...(crossYear ? { year: 'numeric' } : {}),
+  })
+
+export function aggregation({ preset, range, smoothing }: TrendRoute): Aggregation {
+  if (smoothing === 'raw') return 'daily'
+  if (smoothing === '7') return 7
+  if (smoothing === '14') return 14
+  if (smoothing === '30') return 30
+  if (preset === 'year') return 'monthly'
+  const days = (+utc(range.end) - +utc(range.start)) / dayMs + 1
+  if (days <= 7) return 'daily'
+  if (days <= 100) return 7
+  if (days <= 190) return 14
+  return 30
+}
+
+export function trailingMean(values: (number | null)[], window: number) {
+  let total = 0
+  let observations = 0
+  const minimum = Math.ceil(window / 2)
+  return values.map((value, index) => {
+    const expired = values[index - window]
+    if (expired != null) {
+      total -= expired
+      observations--
+    }
+    if (value !== null) {
+      total += value
+      observations++
+    }
+    return {
+      value: value !== null && observations >= minimum ? total / observations : null,
+      observations,
+      days: Math.min(index + 1, window),
+    }
+  })
+}
+
+export function relativeChange(value: number | null, baseline: number | null) {
+  return value === null || baseline === null || baseline === 0 ? null
+    : (value - baseline) / baseline * 100
+}
+
+export function scaleBounds(values: (number | null)[], metric: Metric | undefined, bars: boolean, relative: boolean) {
+  if (!relative && metric === 'happiness') return { min: 1, max: 10, interval: 3 }
+  if (!relative && !metric) return { min: 0, max: 100, interval: 50 }
+  const present = values.filter((value): value is number => value !== null && Number.isFinite(value))
+  const minimumSpan = relative ? 10 : metric === 'weight' ? 2 : metric === 'energy' ? 500 : 2000
+  if (!present.length) return { min: 0, max: minimumSpan, interval: minimumSpan / 2 }
+  const low = Math.min(...present)
+  const high = Math.max(...present)
+  const padding = Math.max(0, minimumSpan - (high - low)) / 2
+  const min = relative ? Math.min(0, low - padding) : bars ? 0 : Math.max(0, low - padding)
+  const max = Math.max(relative ? 0 : min + minimumSpan, high + padding)
+  const span = (max - min) / 3
+  const magnitude = 10 ** Math.floor(Math.log10(span))
+  const step = ([1, 2, 2.5, 5, 10].find(factor => factor * magnitude >= span) ?? 10) * magnitude
+  return { min: Math.floor(min / step) * step, max: Math.ceil(max / step) * step, interval: step }
+}
 
 export type Bucket = { key: string, days: TrendDay[] }
 

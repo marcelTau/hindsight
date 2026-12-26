@@ -2,8 +2,8 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { route, trackLink } from '../src/lib/navigation.ts'
 import {
-  adjacent, buckets, habitCoverage, metricCoverage, presetRange, reading, trendsLink,
-  trendsRoute, validRange, type TrendDay,
+  adjacent, aggregation, axisDate, buckets, habitCoverage, inspectorLabel, metricCoverage, presetRange,
+  reading, relativeChange, scaleBounds, trailingMean, trendsLink, trendsRoute, validRange, type TrendDay,
 } from '../src/lib/trends.ts'
 
 test('calendar periods use local date keys and inclusive boundaries', () => {
@@ -79,4 +79,79 @@ test('trend summaries keep zeros, gaps, partials and daily weighting distinct', 
   assert.deepEqual(january, { key: '2024-01', days: [days[0]] })
   assert.deepEqual(february, { key: '2024-02', days: days.slice(1) })
   assert.equal(buckets(days, false).length, 4)
+})
+
+test('automatic chart aggregation follows the range and explicit overrides round trip', () => {
+  const today = '2024-12-31'
+  assert.equal(aggregation(trendsRoute('#analytics/trends?range=week', today)), 'daily')
+  assert.equal(aggregation(trendsRoute('#analytics/trends?range=month', today)), 7)
+  assert.equal(aggregation(trendsRoute('#analytics/trends?range=3-months', today)), 7)
+  assert.equal(aggregation(trendsRoute('#analytics/trends?range=6-months', today)), 14)
+  assert.equal(aggregation(trendsRoute('#analytics/trends?range=year', today)), 'monthly')
+  assert.equal(aggregation(trendsRoute('#analytics/trends?range=year&smooth=raw', today)), 'daily')
+  assert.equal(aggregation(trendsRoute('#analytics/trends?range=custom&start=2023-01-03&end=2024-01-03', today)), 30)
+  for (const window of [7, 14, 30]) {
+    const view = trendsRoute('#analytics/trends?range=week&smooth=' + window
+      + '&day=2024-12-31&scale=relative&base-start=2023-01-01&base-end=2023-01-03', today)
+    assert.equal(aggregation(view), window)
+    assert.equal(view.scale, 'relative')
+    assert.deepEqual(view.baseline, { start: '2023-01-01', end: '2023-01-03' })
+    assert.equal(view.focus, '2024-12-31')
+    assert.deepEqual(trendsRoute(trendsLink(view), today), view)
+    assert.deepEqual(adjacent(view, -1)?.baseline, view.baseline)
+  }
+  const invalid = trendsRoute('#analytics/trends?smooth=bogus&base-start=2024-03-01&base-end=2024-02-29', today)
+  assert.equal(invalid.smoothing, 'auto')
+  assert.equal(invalid.baseline, undefined)
+})
+
+test('trailing averages stay within the range and retain sparse and partial gaps', () => {
+  const window = trailingMean([0, null, 2, 4, 6, null, 8, 10, null, null, null, null, 12], 7)
+  assert.deepEqual(window[0], { value: null, observations: 1, days: 1 })
+  assert.deepEqual(window[4], { value: 3, observations: 4, days: 5 })
+  assert.deepEqual(window[5], { value: null, observations: 4, days: 6 })
+  assert.deepEqual(window[6], { value: 4, observations: 5, days: 7 })
+  assert.deepEqual(window[7], { value: 6, observations: 5, days: 7 })
+  assert.deepEqual(window[12], { value: null, observations: 3, days: 7 })
+  for (const size of [7, 14, 30]) {
+    const constant = trailingMean(Array.from({ length: 31 }, () => 2300), size)
+    assert.equal(constant[Math.ceil(size / 2) - 2].value, null)
+    assert.equal(constant[Math.ceil(size / 2) - 1].value, 2300)
+    assert.deepEqual(constant.at(-1), { value: 2300, observations: size, days: size })
+  }
+})
+
+test('chart bounds retain small changes, zero-origin bars, fixed ratings and outliers', () => {
+  assert.deepEqual(scaleBounds([5, 6], 'happiness', false, false), { min: 1, max: 10, interval: 3 })
+  assert.deepEqual(scaleBounds([0, 100], undefined, false, false), { min: 0, max: 100, interval: 50 })
+  for (const metric of ['steps', 'energy'] as const) {
+    const bars = scaleBounds([0, 2380, 2400], metric, true, false)
+    assert.equal(bars.min, 0)
+    assert.ok(bars.max >= 2400)
+  }
+  const energy = scaleBounds([2380, 2400], 'energy', false, false)
+  assert.ok(energy.min > 0 && energy.min < 2380 && energy.max > 2400)
+  assert.ok(energy.max - energy.min >= 500)
+  const weight = scaleBounds([77, 77], 'weight', false, false)
+  assert.ok(weight.min < 77 && weight.max > 77 && weight.max - weight.min >= 2)
+  assert.ok(scaleBounds([2380, 5500], 'energy', false, false).max >= 5500)
+  assert.deepEqual(scaleBounds([null], 'energy', false, false), { min: 0, max: 500, interval: 250 })
+  const relative = scaleBounds([-30, 2], 'happiness', false, true)
+  assert.ok(relative.min <= -30 && relative.max >= 2)
+  assert.equal(scaleBounds([20, 30], 'weight', false, true).min, 0)
+  assert.equal(relativeChange(6, 4), 50)
+  assert.equal(relativeChange(0, 4), -100)
+  assert.equal(relativeChange(4, 4), 0)
+  assert.equal(relativeChange(0, 0), null)
+  assert.equal(relativeChange(4, null), null)
+  assert.equal(relativeChange(null, 4), null)
+})
+
+test('daily and monthly labels distinguish calendar years when they share an axis', () => {
+  for (const year of ['2023', '2024']) {
+    assert.match(inspectorLabel(year + '-02-28', true), new RegExp(year))
+    assert.match(axisDate(year + '-02-28', false, true), new RegExp(year))
+    assert.match(axisDate(year + '-02', true, true), new RegExp(year))
+    assert.doesNotMatch(axisDate(year + '-02-28', false, false), new RegExp(year))
+  }
 })

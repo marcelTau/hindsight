@@ -628,3 +628,82 @@ test('Trends loads one range, inspects dates and reloads edits with the same sel
   await page.getByRole('link', { name: 'Weekly' }).click()
   await page.locator('figure svg').waitFor()
 })
+
+test('trend controls preserve the selected day, show baseline coverage and disambiguate years', async context => {
+  const home = await mkdtemp(join(tmpdir(), 'hindsight-'))
+  const server = await start(home)
+  context.after(async () => {
+    await server.stop()
+    await rm(home, { recursive: true, force: true })
+  })
+  const browser = await chromium.launch({ channel: 'chrome' })
+  context.after(() => browser.close())
+  const page = await browser.newPage({ viewport: { width: 360, height: 800 }, timezoneId: 'UTC' })
+  page.setDefaultTimeout(7500)
+  await page.clock.setFixedTime(new Date('2024-01-07T12:15:00Z'))
+  const api = server.url + '/api/v1'
+  for (const [day, happiness, steps] of [
+    ['2023-01-04', 4, 0],
+    ['2024-01-01', 4, 4000], ['2024-01-02', 6, 5000], ['2024-01-03', 8, 6000], ['2024-01-04', 8, 7000],
+  ] as const) {
+    assert.ok((await page.request.patch(api + '/days/' + day, { data: { happiness, steps } })).ok())
+  }
+  const requests: string[] = []
+  page.on('request', request => {
+    if (request.url().startsWith(api + '/analytics?')) requests.push(request.url())
+  })
+  await page.goto(server.url + '/#analytics/trends?range=custom&start=2024-01-01&end=2024-01-07&day=2024-01-04')
+  const details = page.getByRole('table', { name: 'Trend details' })
+  const happiness = page.locator('.trend-row').filter({ has: page.getByRole('heading', { name: 'Happiness', exact: true }) })
+  const smoothing = page.getByLabel('Smoothing')
+  const scale = page.getByLabel('Chart scale')
+  const inspector = page.getByLabel('Inspect date')
+  await details.getByRole('cell', { name: '8', exact: true }).waitFor()
+  await page.getByRole('heading', { name: 'Daily observations' }).waitFor()
+  assert.equal(await inspector.inputValue(), '3')
+  await smoothing.selectOption('7')
+  await page.getByRole('heading', { name: '7-day trailing average' }).waitFor()
+  await happiness.getByText('4 / 7 recorded days · 4 in range').waitFor()
+  await details.getByRole('cell', { name: '8', exact: true }).waitFor()
+  await inspector.selectOption('4')
+  await happiness.getByText(/No trailing average/).waitFor()
+  await inspector.selectOption('3')
+  await happiness.getByText('4 / 7 recorded days · 4 in range').waitFor()
+  await smoothing.selectOption('raw')
+  await page.getByRole('heading', { name: 'Daily observations' }).waitFor()
+  await scale.selectOption('relative')
+  await page.getByLabel('Baseline from').fill('2023-01-04')
+  await page.getByLabel('Baseline through').fill('2023-01-04')
+  await page.getByRole('button', { name: 'Apply baseline' }).click()
+  await happiness.getByText('Selected +100%').waitFor()
+  await page.getByText(/Percentage unavailable for a zero baseline/).waitFor()
+  assert.deepEqual(requests, [
+    api + '/analytics?start=2024-01-01&end=2024-01-07',
+    api + '/analytics?start=2023-01-04&end=2023-01-04',
+  ])
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 360)
+  await page.getByRole('button', { name: 'Calories', exact: true }).click()
+  await page.getByText(/Baseline unavailable/).waitFor()
+  await details.getByRole('link', { name: /4 Jan/ }).click()
+  await page.locator('#note:enabled').waitFor()
+  assert.equal(await page.getByLabel('Choose a day').inputValue(), '2024-01-04')
+  await page.locator('#rating').selectOption('9')
+  await page.getByRole('button', { name: 'Save entry' }).click()
+  await page.getByText('Saved.', { exact: true }).waitFor()
+  await page.reload()
+  await page.getByRole('link', { name: 'Analytics', exact: true }).click()
+  await happiness.getByText('Selected +125%').waitFor()
+  await details.getByRole('cell', { name: '9', exact: true }).waitFor()
+  assert.equal(await inspector.inputValue(), '3')
+  assert.equal(await smoothing.inputValue(), 'raw')
+  assert.equal(await scale.inputValue(), 'relative')
+  assert.equal(await page.getByLabel('Baseline from').inputValue(), '2023-01-04')
+
+  await page.goto(server.url + '/#analytics/trends?range=custom&start=2023-01-04&end=2024-01-04&smooth=raw&metrics=happiness')
+  await inspector.locator('option').filter({ hasText: /\b4 Jan 2023\b/ }).waitFor({ state: 'attached' })
+  assert.equal(await inspector.locator('option').filter({ hasText: /\b4 Jan 2024\b/ }).count(), 1)
+  await inspector.selectOption('0')
+  await details.getByRole('cell', { name: '4', exact: true }).waitFor()
+  await inspector.selectOption('365')
+  await details.getByRole('cell', { name: '9', exact: true }).waitFor()
+})
