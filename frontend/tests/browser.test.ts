@@ -706,4 +706,21 @@ test('trend controls preserve the selected day, show baseline coverage and disam
   await details.getByRole('cell', { name: '4', exact: true }).waitFor()
   await inspector.selectOption('365')
   await details.getByRole('cell', { name: '9', exact: true }).waitFor()
+
+  const sparseTrend = server.url + '/#analytics/trends?range=year&anchor=2022-12-31&smooth=raw&metrics=happiness'
+  assert.ok((await page.request.patch(api + '/days/2022-01-18', { data: { happiness: 5 } })).ok())
+  await page.goto(sparseTrend)
+  // The colored fill belongs to the point. A line with a single vertex uses only a stroke.
+  const mark = happiness.locator('svg path[fill="#166557"]:not([fill-opacity])')
+  await mark.waitFor()
+  for (const day of ['2022-01-15', '2022-01-16', '2022-01-17']) {
+    assert.ok((await page.request.patch(api + '/days/' + day, { data: { happiness: 5 } })).ok())
+  }
+  await page.reload()
+  await smoothing.selectOption('7')
+  await page.getByRole('heading', { name: '7-day trailing average' }).waitFor()
+  const faint = happiness.locator('svg path[fill="#166557"][fill-opacity="0.46"]')
+  await faint.first().waitFor()
+  await mark.waitFor()
+  assert.equal(await faint.count(), 4)
 })

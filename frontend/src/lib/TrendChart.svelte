@@ -77,7 +77,7 @@
         { type: 'scatter', data: points, symbolSize: size, itemStyle: { color, opacity: bars ? 1 : .46 } },
         bars ? { type: 'bar', data: values, barMaxWidth: 18, itemStyle: { color } } : {
           type: dailyHabit ? 'scatter' : 'line', data: values, connectNulls: false,
-          symbol: 'circle', symbolSize: size,
+          symbol: 'circle', symbolSize: size, showAllSymbol: true,
           itemStyle: { color }, lineStyle: { width: 1.75 },
         },
         {
