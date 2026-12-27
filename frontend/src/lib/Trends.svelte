@@ -403,7 +403,10 @@
           {/if}
         </table>
       </div>
-      <small>Open a date to edit it in Track. A dash means no reading.{#if view.metrics.includes('weight')} Weight uses the daily average in kg.{/if}</small>
+      <small>
+        Open a date to edit it in Track. A dash means no reading.
+        {#if view.metrics.includes('weight')}Weight uses the daily average in kg.{/if}
+      </small>
       <details class="coverage">
         <summary>Chart details and coverage</summary>
         <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard access to horizontally scroll the table) -->
@@ -425,7 +428,10 @@
                     <td>
                       {#if point && windowSize && selectedWindow}
                         {point.value === null ? 'No trailing average' : averageText(point.value, row.unit)}
-                        <small class="weigh-ins">{point.observations} / {windowSize} {row.habit ? 'active' : 'recorded'} days{#if point.days < windowSize} · {point.days} in range{/if}</small>
+                        <small class="weigh-ins">
+                          {point.observations} / {windowSize} {row.habit ? 'active' : 'recorded'} days
+                          {#if point.days < windowSize}· {point.days} in range{/if}
+                        </small>
                         <small class="weigh-ins">{coverage(row.summarize(selectedWindow), row.habit, point.days)}</small>
                       {/if}
                       {#if relative && !row.marks && value !== null}
