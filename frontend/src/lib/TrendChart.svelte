@@ -1,12 +1,12 @@
 <script lang="ts">
   import { init, use, type EChartsType } from 'echarts/core'
-  import { BarChart, LineChart, ScatterChart } from 'echarts/charts'
+  import { BarChart } from 'echarts/charts'
   import { GridComponent } from 'echarts/components'
   import { SVGRenderer } from 'echarts/renderers'
   import { axisDate, scaleBounds, type Aggregation, type habitMark, type Metric } from './trends.ts'
 
-  let { dates, values, raw, partials, color, metric, marks, mode, crossYear, relative, active, axis, highlight, select }: {
-    dates: string[], values: (number | null)[], raw: (number | null)[], partials: (number | null)[], color: string,
+  let { dates, values, partials, color, metric, marks, mode, crossYear, relative, active, axis, highlight, select }: {
+    dates: string[], values: (number | null)[], partials: (number | null)[], color: string,
     metric?: Metric, marks?: ReturnType<typeof habitMark>[], mode: Aggregation, crossYear: boolean, relative: boolean, active: number, axis: boolean,
     highlight: (index: number) => void, select: (index: number) => void,
   } = $props()
@@ -16,7 +16,7 @@
   const right = 16
   const compact = Intl.NumberFormat('en-GB', { notation: 'compact', maximumFractionDigits: 1 })
   const decimals = Intl.NumberFormat('en-GB', { maximumFractionDigits: 1 })
-  use([GridComponent, BarChart, LineChart, ScatterChart, SVGRenderer])
+  use([GridComponent, BarChart, SVGRenderer])
 
   $effect(() => {
     const instance = init(host, undefined, { renderer: 'svg' })
@@ -42,16 +42,21 @@
 
   $effect(() => {
     if (!chart) return
-    const instance = chart
-    const bars = !relative && mode === 'daily' && (metric === 'steps' || metric === 'energy')
-    const bounds = marks ? { min: -1, max: 1 } : scaleBounds([...values, ...raw, ...partials], metric, bars, relative)
-    const size = dates.length > 62 ? 3 : 6
-    const points = bars ? values.map(value => value === 0 ? 0 : null) : raw
-    const dailyMarks = (marks ?? []).map(mark => ({
-      value: 0,
-      symbol: mark === 'unchecked' ? 'emptyRect' : 'rect',
-      itemStyle: { color: mark === 'inactive' ? '#778781' : color },
-    }))
+    const bounds = marks ? { min: 0, max: 1 } : scaleBounds([...values, ...partials], metric, relative)
+    const columns = values.map((value, i) => {
+      // Habit heights encode states only. The numeric scale is hidden on these rows.
+      if (marks) {
+        if (marks[i] === 'inactive') return { value: 0, itemStyle: { color: '#778781' } }
+        if (marks[i] === 'unchecked') return {
+          value: .3, itemStyle: { color: '#f0ecf7', borderColor: color, borderWidth: 1 },
+        }
+        return 1
+      }
+      if (partials[i] != null) return {
+        value: partials[i], itemStyle: { color: '#fff', borderColor: color, borderWidth: 1 },
+      }
+      return value
+    })
     chart.setOption({
       animation: false,
       grid: { top: 10, bottom: axis ? 26 : 10, left, right, outerBoundsMode: 'none' },
@@ -77,26 +82,10 @@
         },
         splitLine: { lineStyle: { color: '#e5e9e4' } },
       },
-      series: marks ? [{
-        type: 'scatter', data: dailyMarks,
-        symbolSize: (_value: unknown, params: { dataIndex: number }) => {
-          const width = Math.min(9, Math.max(0, (instance.getWidth() - left - right) / dates.length * .78))
-          return [width, marks[params.dataIndex] === 'inactive' ? 2 : 9]
-        },
-      }] : [
-        ...(points.length ? [{
-          type: 'scatter', data: points, symbolSize: size, itemStyle: { color, opacity: bars ? 1 : .46 },
-        }] : []),
-        bars ? { type: 'bar', data: values, barMaxWidth: 18, itemStyle: { color } } : {
-          type: 'line', data: values, connectNulls: false,
-          symbol: 'circle', symbolSize: size, showAllSymbol: true,
-          itemStyle: { color }, lineStyle: { width: 1.75 },
-        },
-        {
-          type: 'scatter', data: partials, symbol: 'emptyCircle',
-          symbolSize: dates.length > 62 ? 4 : 7, itemStyle: { color },
-        },
-      ],
+      series: [{
+        type: 'bar', data: columns, barWidth: '74%', barMaxWidth: 32, barMinWidth: .1,
+        barMinHeight: 2, clip: false, itemStyle: { color },
+      }],
     }, { notMerge: true })
   })
 </script>
