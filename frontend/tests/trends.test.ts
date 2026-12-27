@@ -121,24 +121,20 @@ test('trailing averages stay within the range and retain sparse and partial gaps
   }
 })
 
-test('chart bounds retain small changes, zero-origin bars, fixed ratings and outliers', () => {
-  assert.deepEqual(scaleBounds([5, 6], 'happiness', false, false), { min: 1, max: 10, interval: 3 })
-  assert.deepEqual(scaleBounds([0, 100], undefined, false, false), { min: 0, max: 100, interval: 50 })
-  for (const metric of ['steps', 'energy'] as const) {
-    const bars = scaleBounds([0, 2380, 2400], metric, true, false)
-    assert.equal(bars.min, 0)
-    assert.ok(bars.max >= 2400)
+test('bars start at zero and retain signed changes, fixed rating scales and outliers', () => {
+  assert.deepEqual(scaleBounds([1, 10], 'happiness', false), { min: 0, max: 10, interval: 5 })
+  assert.deepEqual(scaleBounds([0, 100], undefined, false), { min: 0, max: 100, interval: 50 })
+  for (const metric of ['steps', 'energy', 'weight'] as const) {
+    for (const readings of [[77, 77], [2380, 2400], [0, 5500]]) {
+      const bounds = scaleBounds(readings, metric, false)
+      assert.equal(bounds.min, 0)
+      assert.ok(bounds.max >= Math.max(...readings))
+    }
   }
-  const energy = scaleBounds([2380, 2400], 'energy', false, false)
-  assert.ok(energy.min > 0 && energy.min < 2380 && energy.max > 2400)
-  assert.ok(energy.max - energy.min >= 500)
-  const weight = scaleBounds([77, 77], 'weight', false, false)
-  assert.ok(weight.min < 77 && weight.max > 77 && weight.max - weight.min >= 2)
-  assert.ok(scaleBounds([2380, 5500], 'energy', false, false).max >= 5500)
-  assert.deepEqual(scaleBounds([null], 'energy', false, false), { min: 0, max: 500, interval: 250 })
-  const relative = scaleBounds([-30, 2], 'happiness', false, true)
+  assert.deepEqual(scaleBounds([null], 'energy', false), { min: 0, max: 500, interval: 250 })
+  const relative = scaleBounds([-30, 2], 'happiness', true)
   assert.ok(relative.min <= -30 && relative.max >= 2)
-  assert.equal(scaleBounds([20, 30], 'weight', false, true).min, 0)
+  assert.equal(scaleBounds([20, 30], 'weight', true).min, 0)
   assert.equal(relativeChange(6, 4), 50)
   assert.equal(relativeChange(0, 4), -100)
   assert.equal(relativeChange(4, 4), 0)

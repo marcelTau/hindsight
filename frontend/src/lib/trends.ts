@@ -199,8 +199,8 @@ export function relativeChange(value: number | null, baseline: number | null) {
     : (value - baseline) / baseline * 100
 }
 
-export function scaleBounds(values: (number | null)[], metric: Metric | undefined, bars: boolean, relative: boolean) {
-  if (!relative && metric === 'happiness') return { min: 1, max: 10, interval: 3 }
+export function scaleBounds(values: (number | null)[], metric: Metric | undefined, relative: boolean) {
+  if (!relative && metric === 'happiness') return { min: 0, max: 10, interval: 5 }
   if (!relative && !metric) return { min: 0, max: 100, interval: 50 }
   const present = values.filter((value): value is number => value !== null && Number.isFinite(value))
   const minimumSpan = relative ? 10 : metric === 'weight' ? 2 : metric === 'energy' ? 500 : 2000
@@ -208,7 +208,7 @@ export function scaleBounds(values: (number | null)[], metric: Metric | undefine
   const low = Math.min(...present)
   const high = Math.max(...present)
   const padding = Math.max(0, minimumSpan - (high - low)) / 2
-  const min = relative ? Math.min(0, low - padding) : bars ? 0 : Math.max(0, low - padding)
+  const min = relative ? Math.min(0, low - padding) : 0
   const max = Math.max(relative ? 0 : min + minimumSpan, high + padding)
   const span = (max - min) / 3
   const magnitude = 10 ** Math.floor(Math.log10(span))

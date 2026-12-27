@@ -55,12 +55,6 @@
   const active = $derived(hover < 0 ? chosenIndex : hover)
   const habits = $derived(display?.habits.filter(habit => view.habits.includes(habit.id)) ?? [])
   const dailyHabits = $derived(mode === 'daily' && habits.length > 0)
-  const hasBars = $derived(mode === 'daily' && !relative
-    && view.metrics.some(metric => metric === 'steps' || metric === 'energy'))
-  const hasLines = $derived(view.metrics.some(metric => !hasBars || (metric !== 'steps' && metric !== 'energy'))
-    || (habits.length > 0 && !dailyHabits))
-  const hasPartials = $derived(!monthly && !relative
-    && view.metrics.some(metric => metric === 'steps' || metric === 'energy'))
   const absent = $derived(display ? view.habits.filter(id => !habits.some(habit => habit.id === id)) : [])
   const selections = $derived([
     ...view.metrics.map(metric => ({
@@ -84,13 +78,15 @@
       ...row, baseline, marks, smoothed,
       summary: row.summarize(display?.days ?? []),
       values: (smoothed ? smoothed.map(point => point.value) : observed).map(convert),
-      raw: smoothed && row.metric ? observed.map(convert) : [],
       partials: row.metric && !monthly && !relative ? groups.map(group => {
         const value = reading(group.days[0], row.metric!)
         return value && !value.complete ? value.value : null
       }) : [],
     }
   }))
+  const hasMeasurements = $derived(rows.some(row => !row.marks))
+  const hasPartials = $derived(rows.some(row => row.partials.some(value => value !== null)))
+  const hasZero = $derived(rows.some(row => !row.marks && row.values.includes(0)))
   const inspected = $derived(rows.map(row => ({
     row, point: row.smoothed?.[chosenIndex], value: row.values[chosenIndex],
   })))
@@ -344,7 +340,7 @@
               <small class="baseline-warning">Percentage unavailable for a zero baseline</small>
             {/if}
           </div>
-          <TrendChart {dates} values={row.values} raw={row.raw} partials={row.partials} color={row.color}
+          <TrendChart {dates} values={row.values} partials={row.partials} color={row.color}
             metric={row.metric} marks={row.marks} {mode} {crossYear} relative={relative && !row.marks}
             {active} axis={index === rows.length - 1} highlight={index => hover = index} {select}/>
         </div>
@@ -471,15 +467,9 @@
 
     <div class="legend" aria-label="Chart key" role="group">
       <ul>
-        {#if hasBars}
-          <li><span class="key-mark bar" aria-hidden="true"></span>Daily total</li>
-          <li><span class="key-mark dot" aria-hidden="true"></span>Recorded zero</li>
-        {/if}
-        {#if hasLines}
-          <li><span class="key-mark line-mark" aria-hidden="true"></span>{monthly ? 'Monthly average' : windowSize ? 'Trailing average' : 'Daily reading'}</li>
-        {/if}
-        {#if windowSize && view.metrics.length}
-          <li><span class="key-mark dot faint" aria-hidden="true"></span>Daily reading</li>
+        {#if hasMeasurements}
+          <li><span class="key-mark bar" aria-hidden="true"></span>{monthly ? 'Monthly average' : windowSize ? 'Trailing average' : 'Daily reading'}</li>
+          {#if hasZero}<li><span class="key-mark zero" aria-hidden="true"></span>Zero</li>{/if}
         {/if}
         {#if hasPartials}
           <li><span class="key-mark partial" aria-hidden="true"></span>Partial total</li>
@@ -490,7 +480,7 @@
           <li><span class="key-mark inactive" aria-hidden="true"></span>Inactive</li>
         {/if}
       </ul>
-      {#if hasLines || hasBars}
+      {#if hasMeasurements}
         <small>
           {#if habits.length && !dailyHabits}Habit rates use active days. {/if}
           Gaps mark days or months without an eligible chart value.
@@ -536,14 +526,11 @@
   .legend li { display: inline-flex; align-items: center; gap: 6px; font-size: .85rem; }
   .key-mark { display: inline-block; flex: none; background: #166557; }
   .key-mark.bar { width: 7px; height: 11px; }
-  .key-mark.dot, .key-mark.partial { width: 7px; height: 7px; border-radius: 50%; }
-  .key-mark.faint { opacity: .46; }
-  .key-mark.partial { border: 1px solid #166557; background: transparent; }
-  .key-mark.line-mark { width: 14px; height: 2px; }
-  .key-mark.checked, .key-mark.unchecked { width: 9px; height: 9px; }
-  .key-mark.checked { background: #65528b; }
-  .key-mark.unchecked { border: 1px solid #65528b; background: transparent; }
-  .key-mark.inactive { width: 9px; height: 2px; background: #778781; }
+  .key-mark.partial { width: 9px; height: 14px; border: 1px solid #166557; background: transparent; }
+  .key-mark.checked { width: 9px; height: 14px; background: #65528b; }
+  .key-mark.unchecked { width: 9px; height: 6px; border: 1px solid #65528b; background: #f0ecf7; }
+  .key-mark.zero, .key-mark.inactive { width: 9px; height: 2px; }
+  .key-mark.inactive { background: #778781; }
   .coverage { margin-top: 12px; }
   .coverage summary { cursor: pointer; color: var(--green); font-size: .85rem; font-weight: 600; }
   .detail { min-width: 0; padding-block: 14px; }
