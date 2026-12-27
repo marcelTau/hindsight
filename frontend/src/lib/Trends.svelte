@@ -4,7 +4,7 @@
   import { trackLink } from './navigation.ts'
   import TrendChart from './TrendChart.svelte'
   import {
-    adjacent, aggregation, buckets, firstDay, habitCoverage, inspectorLabel, isActive, lastDay,
+    adjacent, aggregation, buckets, firstDay, habitCoverage, habitMark, inspectorLabel, lastDay,
     metricCoverage, metrics, monthLabel, presetRange, presets, rangeLabel, reading, relativeChange,
     smoothingChoices, trailingMean, trendsLink, validRange,
     type Bucket, type Coverage, type Metric, type Snapshot, type TrendDay, type TrendRoute,
@@ -28,19 +28,20 @@
   let baselineRetry = $state(0)
   const start = $derived(view.range.start)
   const end = $derived(view.range.end)
+  const mode = $derived(aggregation(view))
   const relative = $derived(view.scale === 'relative')
+  const compares = $derived(relative && (mode !== 'daily' || view.metrics.length > 0))
   const baseStart = $derived(view.baseline?.start)
   const baseEnd = $derived(view.baseline?.end)
   const useVisible = $derived(!!baseStart && !!baseEnd && start <= baseStart && baseEnd <= end)
   const display = $derived(snapshot?.start === start && snapshot.end === end ? snapshot : undefined)
   const baselineDays = $derived.by(() => {
-    if (!relative || !baseStart || !baseEnd) return
+    if (!compares || !baseStart || !baseEnd) return
     if (useVisible) return display?.days.filter(day => day.day >= baseStart && day.day <= baseEnd)
     if (baselineSnapshot?.start === baseStart && baselineSnapshot.end === baseEnd) return baselineSnapshot.days
   })
   const previous = $derived(adjacent(view, -1))
   const next = $derived(adjacent(view, 1))
-  const mode = $derived(aggregation(view))
   const monthly = $derived(mode === 'monthly')
   const windowSize = $derived(typeof mode === 'number' ? mode : undefined)
   const crossYear = $derived(start.slice(0, 4) !== end.slice(0, 4))
@@ -53,6 +54,13 @@
   const chosenIndex = $derived(chosen ? groups.indexOf(chosen) : -1)
   const active = $derived(hover < 0 ? chosenIndex : hover)
   const habits = $derived(display?.habits.filter(habit => view.habits.includes(habit.id)) ?? [])
+  const dailyHabits = $derived(mode === 'daily' && habits.length > 0)
+  const hasBars = $derived(mode === 'daily' && !relative
+    && view.metrics.some(metric => metric === 'steps' || metric === 'energy'))
+  const hasLines = $derived(view.metrics.some(metric => !hasBars || (metric !== 'steps' && metric !== 'energy'))
+    || (habits.length > 0 && !dailyHabits))
+  const hasPartials = $derived(!monthly && !relative
+    && view.metrics.some(metric => metric === 'steps' || metric === 'energy'))
   const absent = $derived(display ? view.habits.filter(id => !habits.some(habit => habit.id === id)) : [])
   const selections = $derived([
     ...view.metrics.map(metric => ({
@@ -68,13 +76,15 @@
   const rows = $derived(selections.map(row => {
     const observed = groups.map(group => row.summarize(group.days).value)
     const smoothed = windowSize ? trailingMean(observed, windowSize) : undefined
-    const baseline = baselineDays ? row.summarize(baselineDays) : undefined
-    const convert = (value: number | null) => relative ? relativeChange(value, baseline?.value ?? null) : value
+    const habit = row.habit
+    const marks = habit && dailyHabits ? groups.map(group => habitMark(group.days[0], habit)) : undefined
+    const baseline = baselineDays && !marks ? row.summarize(baselineDays) : undefined
+    const convert = (value: number | null) => relative && !marks ? relativeChange(value, baseline?.value ?? null) : value
     return {
-      ...row, baseline, smoothed,
+      ...row, baseline, marks, smoothed,
       summary: row.summarize(display?.days ?? []),
       values: (smoothed ? smoothed.map(point => point.value) : observed).map(convert),
-      raw: smoothed ? observed.map(convert) : [],
+      raw: smoothed && row.metric ? observed.map(convert) : [],
       partials: row.metric && !monthly && !relative ? groups.map(group => {
         const value = reading(group.days[0], row.metric!)
         return value && !value.complete ? value.value : null
@@ -84,6 +94,8 @@
   const inspected = $derived(rows.map(row => ({
     row, point: row.smoothed?.[chosenIndex], value: row.values[chosenIndex],
   })))
+  const selectedWindow = $derived(windowSize && chosenIndex >= 0
+    ? display?.days.slice(Math.max(0, chosenIndex - windowSize + 1), chosenIndex + 1) : undefined)
   const monthSummaries = $derived(monthly ? rows.map(row => row.summarize(chosen?.days ?? [])) : [])
   const number = Intl.NumberFormat('en-GB', { maximumFractionDigits: 2 })
   const signed = Intl.NumberFormat('en-GB', { maximumFractionDigits: 2, signDisplay: 'exceptZero' })
@@ -105,7 +117,7 @@
     void baselineRetry
     baselineSnapshot = undefined
     baselineFailed = false
-    if (!relative || !baseStart || !baseEnd || useVisible) return
+    if (!compares || !baseStart || !baseEnd || useVisible) return
     const query = new URLSearchParams({ start: baseStart, end: baseEnd })
     const controller = new AbortController()
     request<Snapshot>('analytics?' + query, {
@@ -174,8 +186,12 @@
     if (day && day !== view.focus) navigate({ ...view, focus: day })
   }
 
-  function coverage(item: Coverage, habit?: Definition) {
-    if (habit) return item.eligible ? `${item.included} / ${item.eligible} active days checked` : 'No active days'
+  function coverage(item: Coverage, habit?: Definition, days = item.eligible) {
+    if (habit) {
+      const rate = item.eligible ? `${item.included} / ${item.eligible} active days checked` : 'No active days'
+      const inactive = days - item.eligible
+      return rate + (inactive ? ` · ${inactive} inactive` : '')
+    }
     const missing = item.eligible - item.included - item.partial
     return [
       `${item.included} / ${item.eligible} days`,
@@ -190,6 +206,11 @@
     return number.format(item.value) + (item.complete ? '' : ' · Partial')
   }
 
+  function averageText(value: number | null, unit: string) {
+    return value === null ? '—' : number.format(value) + (unit === '% checked' ? unit : ' ' + unit)
+  }
+
+  const habitLabels = { checked: 'Checked', unchecked: 'Unchecked', inactive: 'Inactive' }
   const bucketLabel = (group: Bucket) => monthly
     ? monthLabel(group.days[0].day) : inspectorLabel(group.key, crossYear)
 </script>
@@ -278,7 +299,7 @@
             </select>
           </label>
         </div>
-        {#if relative}
+        {#if compares}
           <form class="custom" onsubmit={applyBaseline}>
             <label>Baseline from
               <input type="date" min={firstDay} max={lastDay} required bind:value={baselineStart}/>
@@ -310,67 +331,24 @@
           {/each}
         </select>
       </div>
-      {#each inspected as { row, point, value }, index (row.key)}
+      {#each rows as row, index (row.key)}
         <div class="trend-row">
           <div class="row-label">
             <h2><span class="swatch" style:background={row.color}></span>{row.name}</h2>
-            <small class="scale-label">{relative ? '% change' : row.habit && mode === 'daily' ? 'Habit' : row.unit}</small>
-            <small>
-              {#if row.summary.value !== null}
-                <span class="row-average">
-                  {number.format(row.summary.value)}{row.habit ? '% checked' : ' ' + row.unit + ' avg'}
-                </span>
-              {/if}
-              {coverage(row.summary, row.habit)}
-            </small>
-            {#if row.baseline}
-              <small class="series-note">
-                {#if row.baseline.value === null}
-                  Baseline unavailable
-                {:else}
-                  Baseline {number.format(row.baseline.value)}{row.habit ? '% checked' : ' ' + row.unit}
-                  {#if row.baseline.value === 0} · Percentage unavailable for a zero baseline{/if}
-                {/if}
-                <span>{coverage(row.baseline, row.habit)}</span>
-              </small>
+            {#if !row.marks && (relative || row.metric !== 'steps')}
+              <small>{relative ? '% change' : row.unit}</small>
             {/if}
-            {#if point && windowSize}
-              <small class="series-note">
-                {#if point.value === null}
-                  No trailing average
-                {:else if value !== null}
-                  {relative ? signed.format(value) + '%' : number.format(value) + (row.habit ? '% checked' : ' ' + row.unit)}
-                {/if}
-                <span>{point.observations} / {windowSize} {row.habit ? 'active' : 'recorded'} days
-                  {#if point.days < windowSize} · {point.days} in range{/if}
-                </span>
-              </small>
-            {:else if relative && value !== null}
-              <small class="series-note">Selected {signed.format(value)}%</small>
+            {#if row.baseline?.value === null}
+              <small class="baseline-warning">Baseline unavailable</small>
+            {:else if row.baseline?.value === 0}
+              <small class="baseline-warning">Percentage unavailable for a zero baseline</small>
             {/if}
           </div>
           <TrendChart {dates} values={row.values} raw={row.raw} partials={row.partials} color={row.color}
-            metric={row.metric} {mode} {crossYear} {relative} {active} axis={index === rows.length - 1}
-            highlight={index => hover = index} {select}/>
+            metric={row.metric} marks={row.marks} {mode} {crossYear} relative={relative && !row.marks}
+            {active} axis={index === rows.length - 1} highlight={index => hover = index} {select}/>
         </div>
       {/each}
-      <small class="legend">
-        {#if windowSize}
-          Faint dots show daily values. The line uses the last {windowSize} days within the visible range.
-          A point needs a reading that day and at least {Math.ceil(windowSize / 2)} eligible values in the window.
-          {#if habits.length}Habit averages count active days, including unchecked days.{/if}
-        {:else if monthly}
-          Monthly averages use complete daily records. Habit rates use active days.
-        {:else if habits.length && !relative}
-          Habit marks show checked (✓) and unchecked (–) active days.
-        {/if}
-        {#if !monthly && !relative}Open circles show partial totals.{/if}
-        {#if mode === 'daily' && !relative && (view.metrics.includes('steps') || view.metrics.includes('energy'))}
-          Dots on the baseline show recorded zeroes for steps and calories.
-        {/if}
-        Gaps indicate missing data, partial totals or inactive habits.
-        {#if relative}Each series uses its own baseline average. Daily details show original units.{/if}
-      </small>
     </div>
 
     <div class="detail">
@@ -403,7 +381,7 @@
                         </small>
                       {/if}
                     {:else if row.habit}
-                      {isActive(day, row.habit) ? day.checked.includes(row.habit.id) ? 'Checked' : 'Unchecked' : 'Inactive'}
+                      {habitLabels[habitMark(day, row.habit)]}
                     {/if}
                   </td>
                 {/each}
@@ -417,7 +395,7 @@
                 {#each monthSummaries as summary, index (rows[index].key)}
                   <td>
                     {summary.value === null ? '—' : number.format(summary.value) + (rows[index].habit ? '%' : '')}
-                    <small class="weigh-ins">{coverage(summary, rows[index].habit)}</small>
+                    <small class="weigh-ins">{coverage(summary, rows[index].habit, chosen.days.length)}</small>
                   </td>
                 {/each}
               </tr>
@@ -425,7 +403,99 @@
           {/if}
         </table>
       </div>
-      <small>Open a date to edit it in Track. A dash means no reading. Weight uses the daily average in kg.</small>
+      <small>
+        Open a date to edit it in Track. A dash means no reading.
+        {#if view.metrics.includes('weight')}Weight uses the daily average in kg.{/if}
+      </small>
+      <details class="coverage">
+        <summary>Chart details and coverage</summary>
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard access to horizontally scroll the table) -->
+        <div class="detail-scroll" role="region" aria-label="Chart details and coverage" tabindex="0">
+          <table aria-label="Chart coverage">
+            <thead>
+              <tr>
+                <th scope="col">Series</th>
+                {#if windowSize || compares}<th scope="col">Selected point</th>{/if}
+                <th scope="col">Visible range average</th>
+                {#if compares}<th scope="col">Baseline average</th>{/if}
+              </tr>
+            </thead>
+            <tbody>
+              {#each inspected as { row, point, value } (row.key)}
+                <tr>
+                  <th scope="row">{row.name}</th>
+                  {#if windowSize || compares}
+                    <td>
+                      {#if point && windowSize && selectedWindow}
+                        {point.value === null ? 'No trailing average' : averageText(point.value, row.unit)}
+                        <small class="weigh-ins">
+                          {point.observations} / {windowSize} {row.habit ? 'active' : 'recorded'} days
+                          {#if point.days < windowSize}· {point.days} in range{/if}
+                        </small>
+                        <small class="weigh-ins">{coverage(row.summarize(selectedWindow), row.habit, point.days)}</small>
+                      {/if}
+                      {#if relative && !row.marks && value !== null}
+                        <span class="weigh-ins">Selected {signed.format(value)}%</span>
+                      {:else if !point}
+                        —
+                      {/if}
+                    </td>
+                  {/if}
+                  <td>
+                    {averageText(row.summary.value, row.unit)}
+                    <small class="weigh-ins">{coverage(row.summary, row.habit, display.days.length)}</small>
+                  </td>
+                  {#if compares}
+                    <td>
+                      {#if row.baseline}
+                        {averageText(row.baseline.value, row.unit)}
+                        <small class="weigh-ins">{coverage(row.baseline, row.habit, baselineDays?.length)}</small>
+                      {:else}
+                        —
+                      {/if}
+                    </td>
+                  {/if}
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+          {#if windowSize}
+            <small>
+              A trailing average uses dates inside the visible range. It needs an eligible value on the selected day
+              and at least {Math.ceil(windowSize / 2)} eligible values in the window.
+            </small>
+          {/if}
+        </div>
+      </details>
+    </div>
+
+    <div class="legend" aria-label="Chart key" role="group">
+      <ul>
+        {#if hasBars}
+          <li><span class="key-mark bar" aria-hidden="true"></span>Daily total</li>
+          <li><span class="key-mark dot" aria-hidden="true"></span>Recorded zero</li>
+        {/if}
+        {#if hasLines}
+          <li><span class="key-mark line-mark" aria-hidden="true"></span>{monthly ? 'Monthly average' : windowSize ? 'Trailing average' : 'Daily reading'}</li>
+        {/if}
+        {#if windowSize && view.metrics.length}
+          <li><span class="key-mark dot faint" aria-hidden="true"></span>Daily reading</li>
+        {/if}
+        {#if hasPartials}
+          <li><span class="key-mark partial" aria-hidden="true"></span>Partial total</li>
+        {/if}
+        {#if dailyHabits}
+          <li><span class="key-mark checked" aria-hidden="true"></span>Checked</li>
+          <li><span class="key-mark unchecked" aria-hidden="true"></span>Unchecked</li>
+          <li><span class="key-mark inactive" aria-hidden="true"></span>Inactive</li>
+        {/if}
+      </ul>
+      {#if hasLines || hasBars}
+        <small>
+          {#if habits.length && !dailyHabits}Habit rates use active days. {/if}
+          Gaps mark days or months without an eligible chart value.
+        </small>
+      {/if}
     </div>
   {/if}
 </section>
@@ -459,11 +529,23 @@
   }
   .row-label h2 { display: flex; align-items: baseline; gap: 6px; }
   .row-label { padding-block: 7px; }
-  .scale-label, .series-note, .series-note span { display: block; }
-  .scale-label { color: #435951; }
-  .series-note { margin-top: 4px; }
-  .row-average { display: block; font-weight: 600; }
-  .legend { display: block; padding-block: 0 10px; }
+  .row-label small { display: block; }
+  .baseline-warning { color: #8a431d; }
+  .legend { display: grid; gap: 6px; }
+  .legend ul { display: flex; flex-wrap: wrap; gap: 6px 16px; padding: 0; margin: 0; list-style: none; }
+  .legend li { display: inline-flex; align-items: center; gap: 6px; font-size: .85rem; }
+  .key-mark { display: inline-block; flex: none; background: #166557; }
+  .key-mark.bar { width: 7px; height: 11px; }
+  .key-mark.dot, .key-mark.partial { width: 7px; height: 7px; border-radius: 50%; }
+  .key-mark.faint { opacity: .46; }
+  .key-mark.partial { border: 1px solid #166557; background: transparent; }
+  .key-mark.line-mark { width: 14px; height: 2px; }
+  .key-mark.checked, .key-mark.unchecked { width: 9px; height: 9px; }
+  .key-mark.checked { background: #65528b; }
+  .key-mark.unchecked { border: 1px solid #65528b; background: transparent; }
+  .key-mark.inactive { width: 9px; height: 2px; background: #778781; }
+  .coverage { margin-top: 12px; }
+  .coverage summary { cursor: pointer; color: var(--green); font-size: .85rem; font-weight: 600; }
   .detail { min-width: 0; padding-block: 14px; }
   .detail-scroll { overflow-x: auto; margin-bottom: 8px; }
   table { margin-top: 6px; }

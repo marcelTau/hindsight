@@ -235,6 +235,11 @@ export const weightMean = (weights: Weight[]) => weights.length
 export const isActive = (day: TrendDay, habit: Definition) =>
   day.day >= habit.start_day && (habit.end_day === null || day.day <= habit.end_day)
 
+export function habitMark(day: TrendDay, habit: Definition) {
+  if (!isActive(day, habit)) return 'inactive'
+  return day.checked.includes(habit.id) ? 'checked' : 'unchecked'
+}
+
 export function reading(day: TrendDay, metric: Metric): Total | null {
   if (metric === 'steps' || metric === 'energy') return day[metric]
   const value = metric === 'weight' ? weightMean(day.weights) : day.happiness
