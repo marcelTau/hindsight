@@ -12,8 +12,8 @@
     steps: Reading | null, energy: Reading | null, weights: Reading[], pending: Reading[],
     last_import: Partial<Record<Metric, string>>
   }
-  let { entry, busy, stepDraft, begin, finish, syncSteps }: {
-    entry: Day, busy: boolean, stepDraft: boolean, begin: () => void, finish: () => void,
+  let { entry, today, busy, stepDraft, begin, finish, syncSteps }: {
+    entry: Day, today: string, busy: boolean, stepDraft: boolean, begin: () => void, finish: () => void,
     syncSteps: (value: Day['steps']) => void
   } = $props()
   let view = $state<View>()
@@ -142,7 +142,7 @@
               {#if total}
                 <span>{format(total)}</span>
                 <small>{total.source} · {total.complete ? 'Complete' : 'Partial'}</small>
-                {#if !total.complete}
+                {#if !total.complete && !(metric === 'steps' && entry.day === today && total.source !== 'manual')}
                   <button class="link" disabled={metric === 'steps' && stepDraft}
                     onclick={() => save({ action: 'confirm', id: total.id })}>
                     {metric === 'steps' ? 'Confirm steps' : 'Mark food log complete'}

@@ -352,7 +352,7 @@
             </fieldset>
           </form>
           {#key entry.day}
-            <Measurements {entry} {busy} stepDraft={steps !== String(entry.steps?.total ?? '')}
+            <Measurements {entry} {today} {busy} stepDraft={steps !== String(entry.steps?.total ?? '')}
               begin={() => marking = busy = true} {finish} syncSteps={next => {
                 if (entry) {
                   entry.steps = next

@@ -37,8 +37,8 @@ test('isolated uploads reach Track and survive corrections and replay', async ()
       const upload = '/imports/v1/health'
       const view = '/api/v1/days/2030-04-03/measurements'
       const date = '2030-04-03 00:00:00 +0200'
-      const daily = (calories: number) => JSON.stringify({ data: { metrics: [
-        { name: 'step_count', units: 'count', data: [{ date, qty: 33, source: 'Counter' }] },
+      const daily = (calories: number, steps = 33) => JSON.stringify({ data: { metrics: [
+        { name: 'step_count', units: 'count', data: [{ date, qty: steps, source: 'Counter' }] },
         { name: 'dietary_energy', units: 'kcal', data: [{ date, qty: calories, source: 'Log' }] },
       ] } })
       const body = daily(800)
@@ -69,12 +69,21 @@ test('isolated uploads reach Track and survive corrections and replay', async ()
       const browser = await chromium.launch({ channel: 'chrome' })
       try {
         const page = await browser.newPage({ timezoneId: 'America/Los_Angeles' })
+        await page.clock.setFixedTime(new Date('2030-04-03T18:00:00Z'))
         page.setDefaultTimeout(7500)
         await page.goto(journal + '/#track/2030-04-03')
         const panel = page.getByRole('region', { name: 'Measurements' })
         const see = (text: string) => panel.getByText(text, { exact: true }).waitFor()
         const click = (name: string) => panel.getByRole('button', { name, exact: true }).click()
         await see('33 steps')
+        assert.equal(await panel.getByRole('button', { name: 'Confirm steps' }).count(), 0)
+        assert.equal((await post(receiver + upload, daily(800, 40))).status, 204)
+        await click('Refresh measurements')
+        await see('40 steps')
+        assert.equal(await page.getByLabel('Daily steps').inputValue(), '40')
+        assert.equal(await panel.getByText('Review steps', { exact: true }).count(), 0)
+        await page.clock.setFixedTime(new Date('2030-04-04T18:00:00Z'))
+        await page.reload()
         await see('61.125 kg')
         await see('61.5 kg')
         await see('00:05:00 · scale')

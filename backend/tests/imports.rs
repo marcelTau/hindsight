@@ -110,8 +110,9 @@ async fn variable_step_labels_share_one_daily_total_only_when_enabled() {
     body["data"]["metrics"][0]["data"] = json!([other]);
     check(&receiver, post("a"), body.to_string(), 204).await;
     let updated = read(&journal, VIEW).await;
-    assert_eq!(updated["steps"]["value"], 0);
-    assert_eq!(updated["pending"].as_array().unwrap().len(), 1);
+    assert_eq!(updated["steps"]["value"], 35);
+    assert_eq!(updated["steps"]["complete"], false);
+    assert_eq!(updated["pending"], json!([]));
 }
 
 #[tokio::test]

@@ -54,6 +54,62 @@ async fn edit(app: &Router, data: Value) -> Value {
 }
 
 #[tokio::test]
+async fn running_steps_advance_on_resync_without_reviving_old_totals() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = open(&dir.path().join("test.sqlite")).await.unwrap();
+    let app = router(pool.clone());
+    import(&pool, &[STEPS]).await.unwrap();
+    // Earlier receivers queued every change, including ordinary increases.
+    sqlx::query("INSERT INTO measurements(day,metric,amount,unit,source,observed_at,received_at,complete,state)
+        SELECT day,metric,35,unit,source,observed_at,received_at,0,'pending' FROM measurements")
+        .execute(&pool).await.unwrap();
+    for value in [35., 42., 35., 0., 42.] {
+        import(&pool, &[Sample { value, ..STEPS }]).await.unwrap();
+        let view = get(&app, VIEW).await;
+        assert_eq!(view["pending"], json!([]));
+        assert_eq!(view["steps"]["complete"], false);
+    }
+    let current = get(&app, VIEW).await["steps"].clone();
+    assert_eq!(current["value"], 42);
+    import(
+        &pool,
+        &[Sample {
+            value: 40.,
+            ..STEPS
+        }],
+    )
+    .await
+    .unwrap();
+    import(
+        &pool,
+        &[Sample {
+            source: "other",
+            value: 80.,
+            ..STEPS
+        }],
+    )
+    .await
+    .unwrap();
+    let review = get(&app, VIEW).await;
+    assert_eq!(review["steps"], current);
+    assert_eq!(review["pending"].as_array().unwrap().len(), 2);
+    edit(&app, json!({"action":"confirm","id":current["id"]})).await;
+    import(
+        &pool,
+        &[Sample {
+            value: 50.,
+            ..STEPS
+        }],
+    )
+    .await
+    .unwrap();
+    let locked = get(&app, VIEW).await;
+    assert_eq!(locked["steps"]["value"], 42);
+    assert_eq!(locked["steps"]["complete"], true);
+    assert_eq!(locked["pending"].as_array().unwrap().len(), 3);
+}
+
+#[tokio::test]
 async fn confirm_zero_and_resolve_lower_total_without_reviving_stale_snapshots() {
     let dir = tempfile::tempdir().unwrap();
     let pool = open(&dir.path().join("test.sqlite")).await.unwrap();
