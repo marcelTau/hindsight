@@ -217,6 +217,22 @@ fn log_label(name: &str) -> &str {
     }
 }
 
+// Compare against the midpoint in the input unit. Dividing by 4.184 first
+// can move exact decimal ties below the rounding boundary. Each thousandth
+// of a kcal is 4184 microkilojoules, so each half-step is 2092.
+fn kcal_from_kj(kj: f64) -> Result<f64, Status> {
+    if !(0.0..=418_400.0).contains(&kj) {
+        return Err(INVALID);
+    }
+    let lower = (kj * 1_000_000.0 / 4184.0).floor();
+    let midpoint = (2.0 * lower + 1.0) * 2092.0 / 1_000_000.0;
+    let rounded = if kj >= midpoint { lower + 1.0 } else { lower };
+    if kj > 0.0 && rounded == 0.0 {
+        return Err(INVALID);
+    }
+    Ok(rounded / 1000.0)
+}
+
 async fn store(pool: &SqlitePool, profile: &Profile, export: Export) -> Result<Status, Status> {
     let mut times = Vec::new();
     let mut rows = Vec::new();
@@ -269,7 +285,7 @@ async fn store(pool: &SqlitePool, profile: &Profile, export: Export) -> Result<S
             }
             times.push(timestamp(&p.date)?);
             let value = match (metric, group.units.as_str()) {
-                ("energy", "kJ") => p.qty / 4.184,
+                ("energy", "kJ") => kcal_from_kj(p.qty)?,
                 ("caffeine", "g") => p.qty * 1000.0,
                 ("caffeine", "µg" | "mcg") | ("protein", "mg") => p.qty / 1000.0,
                 _ => p.qty,
@@ -461,6 +477,17 @@ mod tests {
             Err(Status::BAD_REQUEST)
         );
         assert!(!fs::read_to_string(&path).unwrap().contains("broken"));
+    }
+
+    #[test]
+    fn kilojoule_bounds_preserve_zero_and_reject_out_of_range_input() {
+        use super::kcal_from_kj;
+        assert_eq!(kcal_from_kj(0.0), Ok(0.0));
+        assert_eq!(kcal_from_kj(0.002092), Ok(0.001));
+        assert_eq!(kcal_from_kj(418_400.0), Ok(100_000.0));
+        for invalid in [-1.0, 0.002091, 418_400.000_1] {
+            assert!(kcal_from_kj(invalid).is_err());
+        }
     }
 
     #[test]

@@ -262,6 +262,17 @@ async fn nutrition_summaries_share_the_daily_feed_and_normalize_units() {
     assert_eq!(updated["energy"]["value"], 990.0);
     assert_eq!(updated["protein"]["value"], 32.0);
     assert_eq!(updated["caffeine"]["value"], 120.0);
+    // The half-thousandth must round up in either input unit.
+    body["data"]["metrics"][1]["data"][0]["qty"] = json!(7531.206276);
+    check(&receiver, post("a"), body.to_string(), 204).await;
+    let rounded = read(&journal, VIEW).await;
+    assert_eq!(rounded["energy"]["value"], 1800.002);
+    body["data"]["metrics"][1]["units"] = json!("kcal");
+    body["data"]["metrics"][1]["data"][0]["qty"] = json!(1800.0015);
+    check(&receiver, post("a"), body.to_string(), 204).await;
+    let updated = read(&journal, VIEW).await;
+    assert_eq!(updated["energy"]["id"], rounded["energy"]["id"]);
+    assert_eq!(updated["pending"], json!([]));
     body["data"]["metrics"][3]["units"] = json!("ml");
     check(&receiver, post("a"), body.to_string(), 422).await;
     assert_eq!(read(&journal, VIEW).await, updated);
