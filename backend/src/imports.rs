@@ -151,13 +151,22 @@ fn decode(bytes: &[u8], profile: &Profile) -> Result<Export, Status> {
         }
         let name = group["name"].as_str().ok_or(INVALID)?;
         if name.trim().is_empty()
-            || (profile.source(name).is_some_and(Option::is_some)
+            || (profile
+                .source(canonical_name(name))
+                .is_some_and(Option::is_some)
                 && !points.iter().all(|p| p.is_object()))
         {
             return Err(INVALID);
         }
     }
     serde_json::from_slice(bytes).map_err(|_| INVALID)
+}
+
+fn canonical_name(name: &str) -> &str {
+    match name {
+        "weight_body_mass" => "weight",
+        other => other,
+    }
 }
 
 impl Profile {
@@ -200,7 +209,7 @@ async fn store(pool: &SqlitePool, profile: &Profile, export: Export) -> Result<S
     let mut seen = std::collections::HashSet::new();
     let mut disabled = false;
     for incoming in &export.data.metrics {
-        let name = incoming.name();
+        let name = canonical_name(incoming.name());
         let Some(source) = profile.source(name) else {
             eprintln!(
                 "Health import skipped unsupported metric: {}",
@@ -209,7 +218,10 @@ async fn store(pool: &SqlitePool, profile: &Profile, export: Export) -> Result<S
             continue;
         };
         let Some(source) = source else {
-            eprintln!("Health import skipped metric disabled for profile: {name}");
+            eprintln!(
+                "Health import skipped metric disabled for profile: {}",
+                incoming.name()
+            );
             disabled = true;
             continue;
         };
