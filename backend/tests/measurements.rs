@@ -302,6 +302,15 @@ async fn daily_average_respects_manual_weights_and_clears() {
     import(&pool, &[avg]).await.unwrap();
     let initial = get(&app, VIEW).await;
     let id = &initial["weights"][0]["id"];
+    request(
+        &app,
+        VIEW,
+        json!({"action":"set","id":id,"metric":"weight",
+        "value":62,"unit":"kg","observed_at":null}),
+        409,
+    )
+    .await;
+    assert_eq!(get(&app, VIEW).await, initial);
     edit(
         &app,
         json!({"action":"set","metric":"weight","value":132,"unit":"lb","observed_at":null}),

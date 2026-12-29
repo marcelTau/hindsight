@@ -118,6 +118,9 @@ test('isolated uploads reach Track and survive corrections and replay', async ()
         await page.goto(journal + '/#track/2030-04-02')
         await see('Daily average · summary')
         await see('62.25 kg')
+        await see('Clear daily average')
+        await see('Add individual weigh-in')
+        assert.equal(await panel.getByRole('button', { name: /Edit weight|Edit daily/ }).count(), 0)
       } finally {
         await browser.close()
       }

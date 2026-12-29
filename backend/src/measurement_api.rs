@@ -164,7 +164,21 @@ async fn set(db: &mut SqliteConnection, day: &str, body: &Value) -> Result<(), E
             _ => return Err(invalid("observed_at")),
         };
         if let Some(target) = body.get("id") {
-            retire_weight(db, day, id(target)?).await?;
+            let target = id(target)?;
+            // Editing a summary as a manual weigh-in would count an average
+            // alongside the readings it represents. Clear it or add a reading.
+            let summary: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM measurements WHERE id=? AND day=?
+                 AND metric='weight' AND source!='manual' AND observed_at IS NULL)",
+            )
+            .bind(target)
+            .bind(day)
+            .fetch_one(&mut *db)
+            .await?;
+            if summary {
+                return Err(conflict());
+            }
+            retire_weight(db, day, target).await?;
         }
         sqlx::query(
             "INSERT INTO measurements(day,metric,amount,unit,source,observed_at,complete,state)
