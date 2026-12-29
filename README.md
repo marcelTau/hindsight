@@ -121,6 +121,8 @@ For a native test, set `HINDSIGHT_IMPORT_CONFIG` to an absolute path outside the
 
 Requests are limited to 256 KiB and 512 points, including skipped groups. The receiver skips unknown metrics and metrics disabled for the upload profile. Check `docker compose logs journal` for skipped names. Logs omit readings and sources and redact unusual labels. Keep these logs private.
 
+For local troubleshooting only, mount a private tmpfs at `/diagnostics` (mode 0700, UID and GID 10001) and set `HINDSIGHT_DEBUG_UPLOAD=1` inside the receiver container. Read the latest completed upload with `docker compose exec journal cat /diagnostics/latest.json`. This formatted JSON contains sensitive readings and source names, the completion time and HTTP status. It includes skipped groups and rejected JSON payloads. Invalid JSON gets a placeholder. Requests that fail authentication, header checks or the body size limit leave the previous snapshot unchanged. Check the timestamp. Headers are never copied. Keep the output out of logs and tickets. Remove the setting and recreate the container to disable capture and discard the snapshot.
+
 Successful imports return 204 with no body. An export containing only unknown metrics returns 204 without saving readings. If recognized metrics are present but none are enabled, the receiver returns 422 to flag a profile mismatch. Invalid enabled measurements or malformed envelopes still reject the whole request. A conflicting reading awaits review on Track. Missing data leaves saved values alone.
 
 ## Optional HTTPS uploads with Compose
