@@ -290,6 +290,52 @@ async fn weight_identity_uses_instant_and_preserves_local_date() {
 }
 
 #[tokio::test]
+async fn nutrition_keeps_manual_zero_and_clears_distinct_from_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = open(&dir.path().join("test.sqlite")).await.unwrap();
+    let app = router(pool.clone());
+    let path = "/api/v1/analytics?start=2030-04-03&end=2030-04-03";
+    for (metric, unit) in [("protein", "g"), ("caffeine", "mg")] {
+        assert_eq!(get(&app, path).await["days"][0][metric], Value::Null);
+        let manual = edit(
+            &app,
+            json!({"action":"set","metric":metric,"value":0,"complete":true}),
+        )
+        .await;
+        assert_eq!(manual[metric]["unit"], unit);
+        let sample = Sample {
+            metric,
+            unit,
+            value: 15.5,
+            ..FOOD
+        };
+        import(&pool, &[sample]).await.unwrap();
+        let report = get(&app, path).await;
+        assert_eq!(
+            report["days"][0][metric],
+            json!({"value":0.0,"complete":true})
+        );
+        let cleared = edit(
+            &app,
+            json!({"action":"set","metric":metric,"value":null,"complete":false}),
+        )
+        .await;
+        assert!(cleared[metric].is_null());
+        import(
+            &pool,
+            &[Sample {
+                value: 20.,
+                ..sample
+            }],
+        )
+        .await
+        .unwrap();
+        assert!(get(&app, VIEW).await[metric].is_null());
+        assert!(get(&app, path).await["days"][0][metric].is_null());
+    }
+}
+
+#[tokio::test]
 async fn daily_average_respects_manual_weights_and_clears() {
     let dir = tempfile::tempdir().unwrap();
     let pool = open(&dir.path().join("test.sqlite")).await.unwrap();
@@ -405,6 +451,63 @@ async fn invalid_input_rolls_back_even_after_a_valid_sample() {
     .await
     .unwrap();
     assert_eq!(get(&app, VIEW).await["energy"]["value"], 1.001);
+}
+
+#[tokio::test]
+async fn nutrition_upgrade_preserves_existing_review_and_replay_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("journal.sqlite");
+    let old = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(&file)
+            .create_if_missing(true),
+    )
+    .await
+    .unwrap();
+    for migration in [
+        include_str!("../migrations/001_init.sql"),
+        include_str!("../migrations/002_habits.sql"),
+        include_str!("../migrations/003_writing.sql"),
+        include_str!("../migrations/004_measurements.sql"),
+        include_str!("../migrations/005_events.sql"),
+    ] {
+        sqlx::raw_sql(migration).execute(&old).await.unwrap();
+    }
+    import(&old, &[STEPS, MASS, FOOD]).await.unwrap();
+    import(
+        &old,
+        &[
+            Sample {
+                value: 25.,
+                ..STEPS
+            },
+            Sample {
+                value: 650.,
+                ..FOOD
+            },
+        ],
+    )
+    .await
+    .unwrap();
+    let before = get(&router(old.clone()), VIEW).await;
+    assert_eq!(before["pending"].as_array().unwrap().len(), 1);
+    old.close().await;
+    let pool = open(&file).await.unwrap();
+    let app = router(pool.clone());
+    assert_eq!(get(&app, VIEW).await, before);
+    import(&pool, &[STEPS, MASS]).await.unwrap();
+    let after = get(&app, VIEW).await;
+    for key in ["steps", "weights", "energy", "pending"] {
+        assert_eq!(after[key], before[key]);
+    }
+    assert_eq!(get(&app, DAY).await["steps"]["total"], 25);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM measurements WHERE state='retired'")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        1
+    );
 }
 
 #[tokio::test]

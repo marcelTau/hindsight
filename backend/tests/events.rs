@@ -302,7 +302,7 @@ async fn upgrades_version_four_and_restores_backups_before_and_after_upgrade() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("journal.sqlite");
     let backup_v4 = dir.path().join("previous.sqlite");
-    let backup_v5 = dir.path().join("current.sqlite");
+    let current_backup = dir.path().join("current.sqlite");
     let old = sqlx::SqlitePool::connect_with(
         sqlx::sqlite::SqliteConnectOptions::new()
             .filename(&file)
@@ -345,7 +345,7 @@ async fn upgrades_version_four_and_restores_backups_before_and_after_upgrade() {
     )
     .await;
     pool.close().await;
-    std::fs::copy(&file, &backup_v5).unwrap();
+    std::fs::copy(&file, &current_backup).unwrap();
 
     let pool = open(&file).await.unwrap();
     let app = router(pool.clone());
@@ -354,14 +354,14 @@ async fn upgrades_version_four_and_restores_backups_before_and_after_upgrade() {
     request(&app, Method::DELETE, &path, Body::empty(), 204).await;
     pool.close().await;
 
-    for (backup, expected) in [(backup_v4, json!([])), (backup_v5, json!([event]))] {
+    for (backup, expected) in [(backup_v4, json!([])), (current_backup, json!([event]))] {
         std::fs::copy(backup, &file).unwrap();
         let pool = open(&file).await.unwrap();
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(&pool)
             .await
             .unwrap();
-        assert_eq!(version, 5);
+        assert_eq!(version, 6);
         let app = router(pool.clone());
         assert_eq!(get(&app, DAY).await, original_day);
         assert_eq!(get(&app, ANALYTICS).await, original_analytics);
