@@ -4,7 +4,7 @@
   import { trackLink } from './navigation.ts'
   import TrendChart from './TrendChart.svelte'
   import {
-    adjacent, aggregation, buckets, firstDay, habitCoverage, habitMark, inspectorLabel, lastDay,
+    adjacent, aggregation, buckets, firstDay, formatMetric, habitCoverage, habitMark, inspectorLabel, lastDay,
     metricCoverage, metrics, monthLabel, presetRange, presets, rangeLabel, reading, relativeChange,
     smoothingChoices, trailingMean, trendsLink, validRange,
     type Bucket, type Coverage, type Metric, type Snapshot, type TrendDay, type TrendRoute,
@@ -200,11 +200,11 @@
   function metricText(day: TrendDay, metric: Metric) {
     const item = reading(day, metric)
     if (!item) return '—'
-    return dailyNumber.format(item.value) + (item.complete ? '' : ' · Partial')
+    return formatMetric(item.value, metric, dailyNumber) + (item.complete ? '' : ' · Partial')
   }
 
-  function averageText(value: number | null, unit: string) {
-    return value === null ? '—' : number.format(value) + (unit === '% checked' ? unit : ' ' + unit)
+  function averageText(value: number | null, { unit, metric }: { unit: string, metric?: Metric }) {
+    return value === null ? '—' : formatMetric(value, metric, number) + (unit === '% checked' ? unit : ' ' + unit)
   }
 
   const habitLabels = { checked: 'Checked', unchecked: 'Unchecked', inactive: 'Inactive' }
@@ -391,7 +391,7 @@
                 <th scope="row">Month summary</th>
                 {#each monthSummaries as summary, index (rows[index].key)}
                   <td>
-                    {summary.value === null ? '—' : number.format(summary.value) + (rows[index].habit ? '%' : '')}
+                    {summary.value === null ? '—' : formatMetric(summary.value, rows[index].metric, number) + (rows[index].habit ? '%' : '')}
                     <small class="weigh-ins">{coverage(summary, rows[index].habit, chosen.days.length)}</small>
                   </td>
                 {/each}
@@ -424,7 +424,7 @@
                   {#if windowSize || compares}
                     <td>
                       {#if point && windowSize && selectedWindow}
-                        {point.value === null ? 'No trailing average' : averageText(point.value, row.unit)}
+                        {point.value === null ? 'No trailing average' : averageText(point.value, row)}
                         <small class="weigh-ins">
                           {point.observations} / {windowSize} {row.habit ? 'active' : 'recorded'} days
                           {#if point.days < windowSize}· {point.days} in range{/if}
@@ -439,13 +439,13 @@
                     </td>
                   {/if}
                   <td>
-                    {averageText(row.summary.value, row.unit)}
+                    {averageText(row.summary.value, row)}
                     <small class="weigh-ins">{coverage(row.summary, row.habit, display.days.length)}</small>
                   </td>
                   {#if compares}
                     <td>
                       {#if row.baseline}
-                        {averageText(row.baseline.value, row.unit)}
+                        {averageText(row.baseline.value, row)}
                         <small class="weigh-ins">{coverage(row.baseline, row.habit, baselineDays?.length)}</small>
                       {:else}
                         —

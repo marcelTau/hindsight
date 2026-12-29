@@ -2,9 +2,19 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { route, trackLink } from '../src/lib/navigation.ts'
 import {
-  adjacent, aggregation, axisDate, buckets, habitCoverage, inspectorLabel, metricCoverage, presetRange,
+  adjacent, aggregation, axisDate, buckets, formatMetric, habitCoverage, inspectorLabel, metricCoverage, presetRange,
   reading, relativeChange, scaleBounds, trailingMean, trendsLink, trendsRoute, validRange, type TrendDay,
 } from '../src/lib/trends.ts'
+
+test('nutrient labels round to whole units while other measurements retain precision', () => {
+  const decimals = Intl.NumberFormat('en-GB')
+  assert.equal(formatMetric(1234.5, 'energy', decimals), '1,235')
+  assert.equal(formatMetric(82.49, 'protein', decimals), '82')
+  assert.equal(formatMetric(45.75, 'caffeine', decimals), '46')
+  assert.equal(formatMetric(0, 'caffeine', decimals), '0')
+  assert.equal(formatMetric(62.125, 'weight', decimals), '62.125')
+  assert.equal(formatMetric(14.25, undefined, decimals), '14.25')
+})
 
 test('calendar periods use local date keys and inclusive boundaries', () => {
   const leap = '2024-02-29'

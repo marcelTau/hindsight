@@ -3,7 +3,7 @@
   import { BarChart } from 'echarts/charts'
   import { GridComponent } from 'echarts/components'
   import { SVGRenderer } from 'echarts/renderers'
-  import { axisDate, scaleBounds, type Aggregation, type habitMark, type Metric } from './trends.ts'
+  import { axisDate, formatMetric, scaleBounds, type Aggregation, type habitMark, type Metric } from './trends.ts'
 
   let { dates, values, partials, color, metric, marks, mode, crossYear, relative, active, axis, highlight, select }: {
     dates: string[], values: (number | null)[], partials: (number | null)[], color: string,
@@ -76,7 +76,8 @@
         axisLabel: {
           color: '#54645f',
           formatter: (value: number) => {
-            const formatted = Math.abs(value) >= 1000 ? compact.format(value) : decimals.format(value)
+            const fallback = Math.abs(value) >= 1000 ? compact : decimals
+            const formatted = formatMetric(value, relative ? undefined : metric, fallback)
             return relative || !metric ? formatted + '%' : formatted
           },
         },

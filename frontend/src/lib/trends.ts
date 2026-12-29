@@ -9,12 +9,23 @@ export const smoothingChoices = [
   ['auto', 'Automatic'], ['raw', 'Raw'], ['7', '7 days'], ['14', '14 days'], ['30', '30 days'],
 ] as const
 
-export const metrics = {
-  happiness: { name: 'Happiness', unit: '/ 10', color: '#166557' },
-  steps: { name: 'Steps', unit: 'steps', color: '#905224' },
+const nutrients = {
   energy: { name: 'Calories', unit: 'kcal', color: '#905264' },
   protein: { name: 'Protein', unit: 'g', color: '#6c7026' },
   caffeine: { name: 'Caffeine', unit: 'mg', color: '#774fab' },
+}
+
+export type Nutrition = keyof typeof nutrients
+const whole = Intl.NumberFormat('en-GB', { maximumFractionDigits: 0 })
+
+export function formatMetric(value: number, metric: Metric | undefined, fallback: Intl.NumberFormat) {
+  return (metric && Object.hasOwn(nutrients, metric) ? whole : fallback).format(value)
+}
+
+export const metrics = {
+  happiness: { name: 'Happiness', unit: '/ 10', color: '#166557' },
+  steps: { name: 'Steps', unit: 'steps', color: '#905224' },
+  ...nutrients,
   weight: { name: 'Weight', unit: 'kg', color: '#395e9b' },
 }
 
