@@ -208,6 +208,44 @@ async fn no_journal_routes_or_unauthorized_writes() {
 }
 
 #[tokio::test]
+async fn body_mass_uses_the_weight_profile_and_replay_identity() {
+    for unit in ["kg", "lb"] {
+        let (_dir, receiver, journal) = setup().await;
+        let mut original = weights();
+        original["data"]["metrics"][0]["units"] = json!(unit);
+        let mut export = original.clone();
+        export["data"]["metrics"][0]["name"] = json!("weight_body_mass");
+        check(&receiver, post("b"), export.to_string(), 204).await;
+        let saved = read(&journal, VIEW).await;
+        assert_eq!(saved["weights"].as_array().unwrap().len(), 2);
+        assert_eq!(saved["weights"][0]["unit"], unit);
+        assert_eq!(saved["weights"][0]["source"], "scale");
+        assert_eq!(
+            saved["weights"][0]["observed_at"],
+            "2030-04-03T00:05:00+02:00"
+        );
+        check(&receiver, post("b"), original.to_string(), 204).await;
+        let replay = read(&journal, VIEW).await;
+        assert_eq!(replay["weights"], saved["weights"]);
+        assert_eq!(replay["pending"], json!([]));
+
+        check(&receiver, post("a"), export.to_string(), 422).await;
+        let mut both = original;
+        both["data"]["metrics"]
+            .as_array_mut()
+            .unwrap()
+            .push(export["data"]["metrics"][0].clone());
+        check(&receiver, post("b"), both.to_string(), 422).await;
+        let mut bad = export.clone();
+        bad["data"]["metrics"][0]["units"] = json!("g");
+        check(&receiver, post("b"), bad.to_string(), 422).await;
+        export["data"]["metrics"][0]["data"][0]["source"] = json!("Other");
+        check(&receiver, post("b"), export.to_string(), 422).await;
+        assert_eq!(read(&journal, VIEW).await, replay);
+    }
+}
+
+#[tokio::test]
 async fn mixed_exports_skip_unsupported_groups_and_keep_profile_boundaries() {
     let mut settings = profiles();
     settings[0].as_object_mut().unwrap().remove("energy");
@@ -217,6 +255,7 @@ async fn mixed_exports_skip_unsupported_groups_and_keep_profile_boundaries() {
     let extra = json!({"name":"protein","units":"g","data":[{"different_format":true},42]});
     groups.insert(0, extra.clone());
     groups.push(weights()["data"]["metrics"][0].clone());
+    groups.last_mut().unwrap()["name"] = json!("weight_body_mass");
     for _ in 0..2 {
         check(&receiver, post("a"), body.to_string(), 204).await;
     }
