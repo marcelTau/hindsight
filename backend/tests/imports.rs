@@ -237,6 +237,9 @@ async fn nutrition_summaries_share_the_daily_feed_and_normalize_units() {
     assert_eq!(saved["caffeine"]["value"], 75.0);
     assert_eq!(saved["caffeine"]["unit"], "mg");
     let groups = &mut body["data"]["metrics"];
+    // A second export can use different units for the same daily totals.
+    groups[1]["units"] = json!("kJ");
+    groups[1]["data"][0]["qty"] = json!(3347.2);
     groups[2]["name"] = json!("dietary_protein");
     groups[2]["units"] = json!("mg");
     groups[2]["data"][0]["qty"] = json!(25500);
@@ -248,9 +251,10 @@ async fn nutrition_summaries_share_the_daily_feed_and_normalize_units() {
     for metric in ["energy", "protein", "caffeine"] {
         assert_eq!(replay[metric], saved[metric]);
     }
-    for (i, total) in [(1, 990), (2, 32), (3, 120)] {
+    for (i, total) in [(2, 32), (3, 120)] {
         body["data"]["metrics"][i]["data"][0]["qty"] = json!(total);
     }
+    body["data"]["metrics"][1]["data"][0]["qty"] = json!(4142.16);
     body["data"]["metrics"][2]["units"] = json!("g");
     check(&receiver, post("a"), body.to_string(), 204).await;
     let updated = read(&journal, VIEW).await;
@@ -430,7 +434,7 @@ async fn reject_the_entire_request_on_any_invalid_point() {
     }
     let original = daily().to_string();
     for bad in [
-        original.replace("kcal", "kJ"),
+        original.replace("kcal", "watts"),
         original.replace("\"qty\":800", "\"qty\":1,\"qty\":800"),
         json!({"data":{"metrics":[],"workouts":[]}}).to_string(),
     ] {

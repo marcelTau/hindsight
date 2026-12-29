@@ -244,7 +244,7 @@ async fn store(pool: &SqlitePool, profile: &Profile, export: Export) -> Result<S
         };
         let (metric, unit) = match (name, group.units.as_str()) {
             ("step_count", "count") => ("steps", "steps"),
-            ("dietary_energy", "kcal") => ("energy", "kcal"),
+            ("dietary_energy", "kcal" | "kJ") => ("energy", "kcal"),
             ("protein", "g" | "mg") => ("protein", "g"),
             ("caffeine", "mg" | "g" | "µg" | "mcg") => ("caffeine", "mg"),
             ("weight", unit @ ("kg" | "lb")) if profile.daily_weight.is_some() => {
@@ -269,6 +269,7 @@ async fn store(pool: &SqlitePool, profile: &Profile, export: Export) -> Result<S
             }
             times.push(timestamp(&p.date)?);
             let value = match (metric, group.units.as_str()) {
+                ("energy", "kJ") => p.qty / 4.184,
                 ("caffeine", "g") => p.qty * 1000.0,
                 ("caffeine", "µg" | "mcg") | ("protein", "mg") => p.qty / 1000.0,
                 _ => p.qty,
