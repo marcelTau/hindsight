@@ -208,6 +208,60 @@ async fn no_journal_routes_or_unauthorized_writes() {
 }
 
 #[tokio::test]
+async fn mixed_exports_skip_unsupported_groups_and_keep_profile_boundaries() {
+    let mut settings = profiles();
+    settings[0].as_object_mut().unwrap().remove("energy");
+    let (_dir, receiver, journal) = configured(settings).await;
+    let mut body = daily();
+    let groups = body["data"]["metrics"].as_array_mut().unwrap();
+    let extra = json!({"name":"protein","units":"g","data":[{"different_format":true},42]});
+    groups.insert(0, extra.clone());
+    groups.push(weights()["data"]["metrics"][0].clone());
+    for _ in 0..2 {
+        check(&receiver, post("a"), body.to_string(), 204).await;
+    }
+    let saved = read(&journal, VIEW).await;
+    assert_eq!(saved["steps"]["value"], 0);
+    assert!(saved["energy"].is_null());
+    assert_eq!(saved["weights"], json!([]));
+    assert_eq!(saved["pending"], json!([]));
+    check(&receiver, post("b"), body.to_string(), 204).await;
+    assert_eq!(
+        read(&journal, VIEW).await["weights"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+
+    let only = json!({"data":{"metrics":[extra]}});
+    check(&receiver, post("a"), only.to_string(), 204).await;
+    let mut oversized = only;
+    oversized["data"]["metrics"][0]["data"] = json!(vec![json!({}); 513]);
+    check(&receiver, post("a"), oversized.to_string(), 413).await;
+}
+
+#[tokio::test]
+async fn skipping_unknown_groups_preserves_validation_of_enabled_metrics() {
+    let (_dir, receiver, journal) = setup().await;
+    let mixed = daily()
+        .to_string()
+        .replace("dietary_energy", "active_energy");
+    check(&receiver, post("a"), mixed.clone(), 204).await;
+    let saved = read(&journal, VIEW).await;
+    assert_eq!(saved["steps"]["value"], 0);
+    assert!(saved["energy"].is_null());
+    for bad in [
+        mixed.replace("\"count\"", "\"wrong\""),
+        mixed.replace("\"qty\":0", "\"qty\":1,\"qty\":2"),
+        mixed.replace("\"active_energy\"", "\"active_energy\",\"name\":\"other\""),
+    ] {
+        check(&receiver, post("a"), bad, 422).await;
+    }
+    assert_eq!(read(&journal, VIEW).await, saved);
+}
+
+#[tokio::test]
 async fn reject_the_entire_request_on_any_invalid_point() {
     let (_dir, receiver, journal) = setup().await;
     check(&receiver, post("a"), "{".into(), 400).await;
@@ -232,7 +286,6 @@ async fn reject_the_entire_request_on_any_invalid_point() {
     let original = daily().to_string();
     for bad in [
         original.replace("kcal", "kJ"),
-        original.replace("dietary_energy", "active_energy"),
         original.replace("\"qty\":800", "\"qty\":1,\"qty\":800"),
         json!({"data":{"metrics":[],"workouts":[]}}).to_string(),
     ] {

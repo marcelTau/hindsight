@@ -115,7 +115,9 @@ For a native test, set `HINDSIGHT_IMPORT_CONFIG` to an absolute path outside the
 * For a trusted exporter that combines step sources into one daily total, set `"allow_any_source": true` inside `steps`. This skips exact `name` matching for nonblank source labels without control characters. Hindsight stores the configured alias only. Missing labels still require `allow_missing`. Multiple totals for one day in a request are rejected because their counts may overlap. Food and weight profiles cannot enable this option.
 * Send JSON v2 health metrics to `POST /imports/v1/health` using an Authorization bearer header. Use daily midnight totals for step count in counts and dietary energy in kcal. Send individual weight readings in kg or lb. See the invented request examples in [the receiver tests](backend/tests/imports.rs).
 
-Requests are limited to 256 KiB and 512 points. A successful request returns 204 with no body. A conflicting reading awaits review on Track. Missing data leaves saved values alone. Failed validation rejects the whole request.
+Requests are limited to 256 KiB and 512 points, including skipped groups. The receiver skips unknown metrics and metrics disabled for the upload profile. Check `docker compose logs journal` for skipped names. Logs omit readings and sources and redact unusual labels. Keep these logs private.
+
+Successful imports return 204 with no body. An export containing only unknown metrics returns 204 without saving readings. If recognized metrics are present but none are enabled, the receiver returns 422 to flag a profile mismatch. Invalid enabled measurements or malformed envelopes still reject the whole request. A conflicting reading awaits review on Track. Missing data leaves saved values alone.
 
 ## Optional HTTPS uploads with Compose
 
