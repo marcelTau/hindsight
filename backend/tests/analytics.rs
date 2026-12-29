@@ -159,13 +159,13 @@ async fn returns_only_current_values_and_active_checks_for_every_day() {
             ],
             "days":[
                 {"day":"2024-02-28","happiness":null,"steps":{"value":125,"complete":false},
-                 "energy":null,"weights":[],"checked":[2]},
+                 "protein":null,"caffeine":null,"energy":null,"weights":[],"checked":[2]},
                 {"day":"2024-02-29","happiness":8,"steps":{"value":0,"complete":true},
-                 "energy":{"value":430.125,"complete":false},"weights":[
+                 "protein":null,"caffeine":null,"energy":{"value":430.125,"complete":false},"weights":[
                      {"value":66.9,"unit":"kg"},{"value":145.25,"unit":"lb"},
                      {"value":66.0,"unit":"kg"},{"value":67.3,"unit":"kg"}
                  ],"checked":[3,4]},
-                {"day":"2024-03-01","happiness":null,"steps":null,"energy":null,"weights":[],"checked":[]}
+                {"day":"2024-03-01","happiness":null,"steps":null,"protein":null,"caffeine":null,"energy":null,"weights":[],"checked":[]}
             ]
         })
     );

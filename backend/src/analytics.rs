@@ -16,6 +16,8 @@ struct Readings {
     happiness: Option<i32>,
     steps: Option<DailyTotal<i64>>,
     energy: Option<DailyTotal<f64>>,
+    protein: Option<DailyTotal<f64>>,
+    caffeine: Option<DailyTotal<f64>>,
     weights: Vec<Weight>,
     checked: Vec<i64>,
 }
@@ -94,8 +96,13 @@ async fn read(State(pool): State<SqlitePool>, uri: Uri) -> Reply {
                     complete: row.try_get("complete")?,
                 })
             }
-            "energy" => {
-                day.energy = Some(DailyTotal {
+            metric @ ("energy" | "protein" | "caffeine") => {
+                let slot = match metric {
+                    "protein" => &mut day.protein,
+                    "caffeine" => &mut day.caffeine,
+                    _ => &mut day.energy,
+                };
+                *slot = Some(DailyTotal {
                     value: amount as f64 / 1000.0,
                     complete: row.try_get("complete")?,
                 })

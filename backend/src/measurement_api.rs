@@ -1,6 +1,6 @@
 use crate::{
     Error, Reply, date, invalid,
-    measurements::{amount, local_day, manual_total},
+    measurements::{amount, local_day, manual_total, total_unit},
 };
 use axum::{
     Json, Router,
@@ -16,8 +16,7 @@ pub(super) fn routes() -> Router<SqlitePool> {
 }
 
 async fn view(db: &mut SqliteConnection, day: &str) -> Reply {
-    let mut result =
-        json!({"day":day,"steps":null,"energy":null,"weights":[],"pending":[],"last_import":{}});
+    let mut result = json!({"day":day,"steps":null,"energy":null,"protein":null,"caffeine":null,"weights":[],"pending":[],"last_import":{}});
     for row in sqlx::query(
         "SELECT metric, max(received_at) AS latest FROM measurements
         WHERE day = ? AND received_at IS NOT NULL GROUP BY metric",
@@ -191,11 +190,7 @@ async fn set(db: &mut SqliteConnection, day: &str, body: &Value) -> Result<(), E
         .execute(db)
         .await?;
     } else {
-        let unit = match metric {
-            "steps" => "steps",
-            "energy" => "kcal",
-            _ => return Err(invalid("metric")),
-        };
+        let unit = total_unit(metric).ok_or_else(|| invalid("metric"))?;
         let complete = body["complete"]
             .as_bool()
             .ok_or_else(|| invalid("complete"))?;

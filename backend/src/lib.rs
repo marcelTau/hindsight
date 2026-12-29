@@ -37,6 +37,7 @@ pub async fn open(file: &std::path::Path) -> Result<SqlitePool, sqlx::Error> {
         include_str!("../migrations/003_writing.sql"),
         include_str!("../migrations/004_measurements.sql"),
         include_str!("../migrations/005_events.sql"),
+        include_str!("../migrations/006_nutrition.sql"),
     ];
     let version = sqlx::query_scalar::<_, i64>("PRAGMA user_version")
         .fetch_one(&mut *tx)

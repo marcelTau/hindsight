@@ -46,23 +46,31 @@ struct Profile {
     token: String,
     steps: Option<Source>,
     energy: Option<Source>,
+    protein: Option<Source>,
+    caffeine: Option<Source>,
     daily_weight: Option<Source>,
     weight: Option<Source>,
 }
 
 impl Profile {
     fn valid(&self) -> bool {
-        let daily = self.steps.is_some() || self.energy.is_some() || self.daily_weight.is_some();
+        let daily = [
+            &self.steps,
+            &self.energy,
+            &self.protein,
+            &self.caffeine,
+            &self.daily_weight,
+        ];
         self.token.len() == 64
             && self.token.bytes().all(|b| b.is_ascii_hexdigit())
-            && daily != self.weight.is_some()
-            && self.energy.as_ref().is_none_or(|s| !s.allow_any_source)
+            && daily.iter().any(|s| s.is_some()) != self.weight.is_some()
             && self
                 .weight
                 .as_ref()
                 .is_none_or(|s| !s.allow_missing && !s.allow_any_source)
-            && [&self.steps, &self.energy, &self.daily_weight, &self.weight]
+            && daily
                 .into_iter()
+                .chain([&self.weight])
                 .flatten()
                 .all(Source::valid)
     }
@@ -166,6 +174,8 @@ fn decode(bytes: &[u8], profile: &Profile) -> Result<Export, Status> {
 fn canonical_name(name: &str) -> &str {
     match name {
         "weight_body_mass" => "weight",
+        "dietary_protein" => "protein",
+        "dietary_caffeine" => "caffeine",
         other => other,
     }
 }
@@ -176,6 +186,8 @@ impl Profile {
         match name {
             "step_count" => Some(&self.steps),
             "dietary_energy" => Some(&self.energy),
+            "protein" => Some(&self.protein),
+            "caffeine" => Some(&self.caffeine),
             "weight" if self.daily_weight.is_some() => Some(&self.daily_weight),
             "weight" => Some(&self.weight),
             _ => None,
@@ -233,6 +245,8 @@ async fn store(pool: &SqlitePool, profile: &Profile, export: Export) -> Result<S
         let (metric, unit) = match (name, group.units.as_str()) {
             ("step_count", "count") => ("steps", "steps"),
             ("dietary_energy", "kcal") => ("energy", "kcal"),
+            ("protein", "g" | "mg") => ("protein", "g"),
+            ("caffeine", "mg" | "g" | "µg" | "mcg") => ("caffeine", "mg"),
             ("weight", unit @ ("kg" | "lb")) if profile.daily_weight.is_some() => {
                 ("daily_weight", unit)
             }
@@ -254,7 +268,12 @@ async fn store(pool: &SqlitePool, profile: &Profile, export: Export) -> Result<S
                 _ => return Err(INVALID),
             }
             times.push(timestamp(&p.date)?);
-            rows.push((metric, unit, source.alias.as_str(), p.qty));
+            let value = match (metric, group.units.as_str()) {
+                ("caffeine", "g") => p.qty * 1000.0,
+                ("caffeine", "µg" | "mcg") | ("protein", "mg") => p.qty / 1000.0,
+                _ => p.qty,
+            };
+            rows.push((metric, unit, source.alias.as_str(), value));
         }
     }
     // Keep a wrong-profile upload visible to the sender.

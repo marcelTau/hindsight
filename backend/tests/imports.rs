@@ -208,6 +208,62 @@ async fn no_journal_routes_or_unauthorized_writes() {
 }
 
 #[tokio::test]
+async fn nutrition_summaries_share_the_daily_feed_and_normalize_units() {
+    let mut settings = profiles();
+    for metric in ["energy", "protein", "caffeine", "daily_weight"] {
+        settings[0][metric] = json!({"name":"Summary","alias":"daily",
+            "allow_any_source":true,"allow_missing":true});
+    }
+    let (_dir, receiver, journal) = configured(settings).await;
+    let mut body = daily();
+    let groups = body["data"]["metrics"].as_array_mut().unwrap();
+    for (name, unit, qty) in [
+        ("protein", "g", 25.5),
+        ("dietary_caffeine", "g", 0.075),
+        ("weight_body_mass", "kg", 61.25),
+        ("unknown_nutrient", "g", 0.5),
+    ] {
+        groups.push(json!({"name":name,"units":unit,"data":[
+            {"date":"2030-04-03 00:00:00 +0200","qty":qty}
+        ]}));
+    }
+    check(&receiver, post("a"), body.to_string(), 204).await;
+    let saved = read(&journal, VIEW).await;
+    assert_eq!(saved["steps"]["value"], 0);
+    assert_eq!(saved["weights"][0]["value"], 61.25);
+    assert_eq!(saved["energy"]["value"], 800.0);
+    assert_eq!(saved["protein"]["value"], 25.5);
+    assert_eq!(saved["protein"]["unit"], "g");
+    assert_eq!(saved["caffeine"]["value"], 75.0);
+    assert_eq!(saved["caffeine"]["unit"], "mg");
+    let groups = &mut body["data"]["metrics"];
+    groups[2]["name"] = json!("dietary_protein");
+    groups[2]["units"] = json!("mg");
+    groups[2]["data"][0]["qty"] = json!(25500);
+    groups[3]["name"] = json!("caffeine");
+    groups[3]["units"] = json!("mg");
+    groups[3]["data"][0]["qty"] = json!(75);
+    check(&receiver, post("a"), body.to_string(), 204).await;
+    let replay = read(&journal, VIEW).await;
+    for metric in ["energy", "protein", "caffeine"] {
+        assert_eq!(replay[metric], saved[metric]);
+    }
+    for (i, total) in [(1, 990), (2, 32), (3, 120)] {
+        body["data"]["metrics"][i]["data"][0]["qty"] = json!(total);
+    }
+    body["data"]["metrics"][2]["units"] = json!("g");
+    check(&receiver, post("a"), body.to_string(), 204).await;
+    let updated = read(&journal, VIEW).await;
+    assert_eq!(updated["pending"], json!([]));
+    assert_eq!(updated["energy"]["value"], 990.0);
+    assert_eq!(updated["protein"]["value"], 32.0);
+    assert_eq!(updated["caffeine"]["value"], 120.0);
+    body["data"]["metrics"][3]["units"] = json!("ml");
+    check(&receiver, post("a"), body.to_string(), 422).await;
+    assert_eq!(read(&journal, VIEW).await, updated);
+}
+
+#[tokio::test]
 async fn daily_weight_shares_the_daily_token_and_updates_one_local_average() {
     let mut settings = profiles();
     settings.as_array_mut().unwrap().pop();
@@ -302,7 +358,7 @@ async fn mixed_exports_skip_unsupported_groups_and_keep_profile_boundaries() {
     let (_dir, receiver, journal) = configured(settings).await;
     let mut body = daily();
     let groups = body["data"]["metrics"].as_array_mut().unwrap();
-    let extra = json!({"name":"protein","units":"g","data":[{"different_format":true},42]});
+    let extra = json!({"name":"other_nutrient","units":"g","data":[{"different_format":true},42]});
     groups.insert(0, extra.clone());
     groups.push(weights()["data"]["metrics"][0].clone());
     groups.last_mut().unwrap()["name"] = json!("weight_body_mass");
@@ -394,9 +450,9 @@ async fn require_private_configuration_and_support_rotation() {
     fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
     assert!(load().is_none());
     fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
-    for (index, metric) in [(0, "energy"), (1, "weight")] {
+    for field in ["allow_missing", "allow_any_source"] {
         let mut invalid = profiles();
-        invalid[index][metric]["allow_any_source"] = json!(true);
+        invalid[1]["weight"][field] = json!(true);
         fs::write(&file, invalid.to_string()).unwrap();
         assert!(load().is_none());
     }

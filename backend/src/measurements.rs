@@ -19,7 +19,7 @@ pub(super) fn amount(metric: &str, unit: &str, value: f64) -> Option<i64> {
                 .contains(&value)
                 .then_some(value as i64);
         }
-        ("energy", "kcal") => 100_000.0,
+        ("energy", "kcal") | ("protein", "g") | ("caffeine", "mg") => 100_000.0,
         ("weight", "kg" | "lb") if value > 0.0 => 2_000.0,
         _ => return None,
     };
@@ -114,8 +114,8 @@ pub async fn import(pool: &SqlitePool, samples: &[Sample<'_>]) -> Result<(), Imp
         .rows_affected();
         if repeated > 0 {
             // A previous receiver may already have queued this running total.
-            if metric == "steps" {
-                advance_steps(&mut tx, day, source, amount).await?;
+            if daily && !average {
+                advance_total(&mut tx, day, metric, source, amount).await?;
             }
             continue;
         }
@@ -178,8 +178,8 @@ pub async fn import(pool: &SqlitePool, samples: &[Sample<'_>]) -> Result<(), Imp
         .bind(if conflict { "pending" } else { "current" })
         .execute(&mut *tx)
         .await?;
-        if conflict && metric == "steps" {
-            advance_steps(&mut tx, day, source, amount).await?;
+        if conflict && daily && !average {
+            advance_total(&mut tx, day, metric, source, amount).await?;
         }
     }
     tx.commit().await?;
@@ -188,20 +188,22 @@ pub async fn import(pool: &SqlitePool, samples: &[Sample<'_>]) -> Result<(), Imp
 
 // A running count can advance without treating receipt time as export time.
 // Only consider the submitted candidate. Never resurrect a retired reading.
-async fn advance_steps(
+async fn advance_total(
     db: &mut SqliteConnection,
     day: &str,
+    metric: &str,
     source: &str,
     amount: i64,
 ) -> Result<(), sqlx::Error> {
     let pair: Option<(i64, i64, i64)> = sqlx::query_as(
         "SELECT c.id, c.amount, p.id FROM measurements c
          JOIN measurements p USING(day, metric, source)
-         WHERE c.day=? AND c.metric='steps' AND c.source=?
+         WHERE c.day=? AND c.metric=? AND c.source=?
            AND c.state='current' AND c.complete=0 AND c.received_at IS NOT NULL
            AND p.state='pending' AND p.id>c.id AND p.amount=? AND p.amount>c.amount",
     )
     .bind(day)
+    .bind(metric)
     .bind(source)
     .bind(amount)
     .fetch_optional(&mut *db)
@@ -213,11 +215,12 @@ async fn advance_steps(
     // queued by older receivers. Keep downward corrections available for review.
     sqlx::query(
         "UPDATE measurements SET state='retired'
-         WHERE id=? OR (day=? AND metric='steps' AND source=? AND state='pending'
+         WHERE id=? OR (day=? AND metric=? AND source=? AND state='pending'
            AND id>? AND amount>? AND amount<?)",
     )
     .bind(current)
     .bind(day)
+    .bind(metric)
     .bind(source)
     .bind(current)
     .bind(previous)
@@ -229,6 +232,16 @@ async fn advance_steps(
         .execute(db)
         .await?;
     Ok(())
+}
+
+pub(super) fn total_unit(metric: &str) -> Option<&'static str> {
+    match metric {
+        "steps" => Some("steps"),
+        "energy" => Some("kcal"),
+        "protein" => Some("g"),
+        "caffeine" => Some("mg"),
+        _ => None,
+    }
 }
 
 pub(super) async fn manual_total(
@@ -253,7 +266,7 @@ pub(super) async fn manual_total(
     .bind(day)
     .bind(metric)
     .bind(amount)
-    .bind(if metric == "steps" { "steps" } else { "kcal" })
+    .bind(total_unit(metric))
     .bind(complete && amount.is_some())
     .execute(db)
     .await?;
