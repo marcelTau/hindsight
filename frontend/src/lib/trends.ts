@@ -13,10 +13,13 @@ export const metrics = {
   happiness: { name: 'Happiness', unit: '/ 10', color: '#166557' },
   steps: { name: 'Steps', unit: 'steps', color: '#905224' },
   energy: { name: 'Calories', unit: 'kcal', color: '#905264' },
+  protein: { name: 'Protein', unit: 'g', color: '#6c7026' },
+  caffeine: { name: 'Caffeine', unit: 'mg', color: '#774fab' },
   weight: { name: 'Weight', unit: 'kg', color: '#395e9b' },
 }
 
 export type Metric = keyof typeof metrics
+const minimumSpans = { happiness: 10, steps: 2000, energy: 500, protein: 25, caffeine: 50, weight: 2 }
 type Preset = typeof presets[number][0]
 export type Smoothing = typeof smoothingChoices[number][0]
 export type Aggregation = 'daily' | 'monthly' | 7 | 14 | 30
@@ -30,7 +33,7 @@ type Total = { value: number, complete: boolean }
 export type Weight = { value: number, unit: 'kg' | 'lb' }
 export type TrendDay = {
   day: string, happiness: number | null, steps: Total | null, energy: Total | null,
-  weights: Weight[], checked: number[],
+  protein: Total | null, caffeine: Total | null, weights: Weight[], checked: number[],
 }
 export type Snapshot = Range & { habits: Definition[], days: TrendDay[] }
 
@@ -203,7 +206,7 @@ export function scaleBounds(values: (number | null)[], metric: Metric | undefine
   if (!relative && metric === 'happiness') return { min: 0, max: 10, interval: 5 }
   if (!relative && !metric) return { min: 0, max: 100, interval: 50 }
   const present = values.filter((value): value is number => value !== null && Number.isFinite(value))
-  const minimumSpan = relative ? 10 : metric === 'weight' ? 2 : metric === 'energy' ? 500 : 2000
+  const minimumSpan = metric && !relative ? minimumSpans[metric] : 10
   if (!present.length) return { min: 0, max: minimumSpan, interval: minimumSpan / 2 }
   const low = Math.min(...present)
   const high = Math.max(...present)
@@ -241,7 +244,7 @@ export function habitMark(day: TrendDay, habit: Definition) {
 }
 
 export function reading(day: TrendDay, metric: Metric): Total | null {
-  if (metric === 'steps' || metric === 'energy') return day[metric]
+  if (metric !== 'weight' && metric !== 'happiness') return day[metric] ?? null
   const value = metric === 'weight' ? weightMean(day.weights) : day.happiness
   return value === null ? null : { value, complete: true }
 }

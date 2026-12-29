@@ -3,13 +3,15 @@
   import type { Day } from './journal.ts'
   import { request } from './live.ts'
 
-  type Metric = 'steps' | 'energy' | 'weight'
+  type Nutrition = 'energy' | 'protein' | 'caffeine'
+  type Metric = 'steps' | 'weight' | Nutrition
   type Reading = {
     id: number, metric: Metric, value: number, unit: string, source: string,
     observed_at: string | null, complete: boolean, daily_average?: boolean
   }
   type View = {
-    steps: Reading | null, energy: Reading | null, weights: Reading[], pending: Reading[],
+    steps: Reading | null, energy: Reading | null, protein: Reading | null, caffeine: Reading | null,
+    weights: Reading[], pending: Reading[],
     last_import: Partial<Record<Metric, string>>
   }
   let { entry, today, busy, stepDraft, begin, finish, syncSteps }: {
@@ -19,7 +21,7 @@
   let view = $state<View>()
   let error = $state('')
   let status = $state('')
-  let editing = $state<'energy' | 'weight'>()
+  let editing = $state<Nutrition | 'weight'>()
   let original = $state<Reading>()
   let value = $state<number>()
   let unit = $state('kg')
@@ -27,12 +29,20 @@
   let loading = $state(false)
   let generation = 0
   const path = $derived('days/' + entry.day + '/measurements')
-  const labels = { steps: 'Steps', energy: 'Food', weight: 'Weight' }
+  const labels = { steps: 'Steps', weight: 'Weight', energy: 'Calories', protein: 'Protein', caffeine: 'Caffeine' }
+  const fields = { energy: 'Calories eaten (kcal)', protein: 'Protein (g)', caffeine: 'Caffeine (mg)' }
+  const completeLabels = {
+    energy: 'Food log is complete', protein: 'Protein log is complete', caffeine: 'Caffeine log is complete',
+  }
+  const confirmLabels = {
+    steps: 'Confirm steps', energy: 'Mark food log complete',
+    protein: 'Mark protein complete', caffeine: 'Mark caffeine complete',
+  }
   const format = (reading: Reading) => reading.value.toLocaleString('en-GB') + ' ' + reading.unit
   const time = (item: Reading) => item.daily_average ? 'Daily average' : item.observed_at?.slice(11, 19) ?? 'Time unknown'
   const stamp = (date: string) => new Date(date).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' })
 
-  const metrics: Metric[] = ['steps', 'energy', 'weight']
+  const metrics: Metric[] = ['steps', 'weight', 'energy', 'protein', 'caffeine']
   const groups = $derived(metrics.map(metric => ({
     metric, last: view?.last_import[metric],
     total: metric === 'weight' ? null : view?.[metric],
@@ -43,10 +53,10 @@
   })) ?? [])
 
   function clear() {
-    if (!original) return
-    save(original.metric === 'weight'
+    if (!original || !editing) return
+    save(editing === 'weight'
       ? { action: 'clear', id: original.id }
-      : { action: 'set', metric: 'energy', value: null, complete: false })
+      : { action: 'set', metric: editing, value: null, complete: false })
   }
 
   function show(next: View) {
@@ -99,7 +109,7 @@
     }
   }
 
-  function edit(metric: 'energy' | 'weight', reading?: Reading) {
+  function edit(metric: Nutrition | 'weight', reading?: Reading) {
     editing = metric
     original = reading
     value = reading?.value
@@ -109,9 +119,9 @@
   }
 
   function submit() {
-    if (value === undefined || !Number.isFinite(value)) return
-    if (editing === 'energy') save({ action: 'set', metric: 'energy', value, complete })
-    else save({ action: 'set', metric: 'weight', id: original?.id, value, unit, observed_at: original?.observed_at ?? null })
+    if (!editing || value === undefined || !Number.isFinite(value)) return
+    if (editing === 'weight') save({ action: 'set', metric: editing, id: original?.id, value, unit, observed_at: original?.observed_at ?? null })
+    else save({ action: 'set', metric: editing, value, complete })
   }
 </script>
 
@@ -151,18 +161,18 @@
               {#if total}
                 <span>{format(total)}</span>
                 <small>{total.source} · {total.complete ? 'Complete' : 'Partial'}</small>
-                {#if !total.complete && !(metric === 'steps' && entry.day === today && total.source !== 'manual')}
+                {#if !total.complete && !(entry.day === today && total.source !== 'manual')}
                   <button class="link" disabled={metric === 'steps' && stepDraft}
                     onclick={() => save({ action: 'confirm', id: total.id })}>
-                    {metric === 'steps' ? 'Confirm steps' : 'Mark food log complete'}
+                    {confirmLabels[metric]}
                   </button>
                 {/if}
               {:else}
                 <span>No total</span>
               {/if}
-              {#if metric === 'energy'}
-                <button class="link" onclick={() => edit('energy', total ?? undefined)}>
-                  {total ? 'Edit calories' : 'Add calories'}
+              {#if metric !== 'steps'}
+                <button class="link" onclick={() => edit(metric, total ?? undefined)}>
+                  {total ? 'Edit' : 'Add'} {labels[metric].toLowerCase()}
                 </button>
               {:else if stepDraft}
                 <small>Save or undo your step edit above first.</small>
@@ -205,12 +215,12 @@
       <form onsubmit={event => { event.preventDefault(); submit() }}>
         <fieldset disabled={busy || loading}>
           <div class="actions">
-            <label>{editing === 'energy' ? 'Calories eaten (kcal)' : 'Weight'}
-              <input type="number" step="0.001" min={editing === 'energy' ? 0 : 0.001}
-                max={editing === 'energy' ? 100000 : 2000} required bind:value/>
+            <label>{editing === 'weight' ? 'Weight' : fields[editing]}
+              <input type="number" step="0.001" min={editing === 'weight' ? 0.001 : 0}
+                max={editing === 'weight' ? 2000 : 100000} required bind:value/>
             </label>
-            {#if editing === 'energy'}
-              <label><input type="checkbox" bind:checked={complete}/> Food log is complete</label>
+            {#if editing !== 'weight'}
+              <label><input type="checkbox" bind:checked={complete}/> {completeLabels[editing]}</label>
             {:else}
               <select aria-label="Weight unit" bind:value={unit}>
                 <option>kg</option>
@@ -234,7 +244,7 @@
 
 <style>
   .measurements { border-top: var(--rule); padding-top: 12px; overflow-wrap: anywhere; }
-  .metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; }
+  .metrics { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 18px; }
   .metric, .reading { display: grid; align-content: start; justify-items: start; gap: 3px; }
   h3 { margin: 0; font-size: .95rem; color: var(--green); }
   .metric > span, .reading span { font: 1.42rem/1.35 Georgia, serif; }
@@ -243,8 +253,11 @@
   .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
   input[type=number] { width: 9rem; max-width: 100%; }
   label { min-width: 0; }
-  @media (max-width: 640px) {
-    .metrics { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  @media (max-width: 850px) {
+    .metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
     .metric { padding-top: 8px; border-top: var(--rule); }
+  }
+  @media (max-width: 560px) {
+    .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
 </style>

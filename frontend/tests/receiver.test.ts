@@ -17,6 +17,7 @@ test('isolated uploads reach Track and survive corrections and replay', async ()
   try {
     await writeFile(config, JSON.stringify([
       { token, steps: { name: 'Counter', alias: 'counter' }, energy: { name: 'Log', alias: 'food' },
+        protein: { name: 'Log', alias: 'macros' }, caffeine: { name: 'Log', alias: 'drinks' },
         daily_weight: { name: 'Scale', alias: 'summary' } },
       { token: scaleToken, weight: { name: 'Scale', alias: 'scale' } },
     ]), { mode: 0o600 })
@@ -38,9 +39,11 @@ test('isolated uploads reach Track and survive corrections and replay', async ()
       const upload = '/imports/v1/health'
       const view = '/api/v1/days/2030-04-03/measurements'
       const date = '2030-04-03 00:00:00 +0200'
-      const daily = (calories: number, steps = 33) => JSON.stringify({ data: { metrics: [
+      const daily = (calories: number, steps = 33, protein = 64.125) => JSON.stringify({ data: { metrics: [
         { name: 'step_count', units: 'count', data: [{ date, qty: steps, source: 'Counter' }] },
         { name: 'dietary_energy', units: 'kcal', data: [{ date, qty: calories, source: 'Log' }] },
+        { name: 'protein', units: 'g', data: [{ date, qty: protein, source: 'Log' }] },
+        { name: 'caffeine', units: 'mg', data: [{ date, qty: 0, source: 'Log' }] },
         { name: 'weight_body_mass', units: 'kg', data: [
           { date: '2030-04-02 00:00:00 +0200', qty: 62.25, source: 'Scale' },
         ] },
@@ -67,12 +70,14 @@ test('isolated uploads reach Track and survive corrections and replay', async ()
       const result = await (await fetch(journal + view)).json()
       assert.equal(result.steps.value, 33)
       assert.equal(result.steps.complete, false)
+      assert.equal(result.protein.value, 64.125)
+      assert.equal(result.caffeine.value, 0)
       assert.equal(result.weights.length, 2)
       assert.deepEqual(result.pending, [])
 
       const browser = await chromium.launch({ channel: 'chrome' })
       try {
-        const page = await browser.newPage({ timezoneId: 'America/Los_Angeles' })
+        const page = await browser.newPage({ viewport: { width: 360, height: 800 }, timezoneId: 'America/Los_Angeles' })
         await page.clock.setFixedTime(new Date('2030-04-03T18:00:00Z'))
         page.setDefaultTimeout(7500)
         await page.goto(journal + '/#track/2030-04-03')
@@ -80,12 +85,18 @@ test('isolated uploads reach Track and survive corrections and replay', async ()
         const see = (text: string) => panel.getByText(text, { exact: true }).waitFor()
         const click = (name: string) => panel.getByRole('button', { name, exact: true }).click()
         await see('33 steps')
+        await see('800 kcal')
+        await see('64.125 g')
+        await see('0 mg')
         assert.equal(await panel.getByRole('button', { name: 'Confirm steps' }).count(), 0)
-        assert.equal((await post(receiver + upload, daily(800, 40))).status, 204)
+        assert.equal(await panel.getByRole('button', { name: /Mark .* complete/ }).count(), 0)
+        assert.equal((await post(receiver + upload, daily(800, 40, 77.625))).status, 204)
         await click('Refresh measurements')
         await see('40 steps')
+        await see('77.625 g')
         assert.equal(await page.getByLabel('Daily steps').inputValue(), '40')
         assert.equal(await panel.getByText('Review steps', { exact: true }).count(), 0)
+        assert.equal(await panel.getByText('Review protein', { exact: true }).count(), 0)
         await page.clock.setFixedTime(new Date('2030-04-04T18:00:00Z'))
         await page.reload()
         await see('61.125 kg')
@@ -96,11 +107,13 @@ test('isolated uploads reach Track and survive corrections and replay', async ()
         await see('counter · Complete')
         await click('Mark food log complete')
         await see('food · Complete')
+        await click('Mark caffeine complete')
+        await see('drinks · Complete')
 
         await page.locator('#note').fill('Draft')
         assert.equal((await post(receiver + upload, daily(700.5))).status, 204)
         await click('Refresh measurements')
-        await see('Review food')
+        await see('Review calories')
         await click('Replace 800 kcal as partial')
         await see('700.5 kcal')
         await see('food · Partial')
@@ -113,7 +126,7 @@ test('isolated uploads reach Track and survive corrections and replay', async ()
         await see('700.5 kcal')
         await see('45 steps')
         await see('manual · Complete')
-        assert.equal(await panel.getByText('Review food', { exact: true }).count(), 0)
+        assert.equal(await panel.getByText('Review calories', { exact: true }).count(), 0)
         assert.equal(await page.locator('#note').inputValue(), 'Draft')
         await page.goto(journal + '/#track/2030-04-02')
         await see('Daily average · summary')
@@ -121,6 +134,21 @@ test('isolated uploads reach Track and survive corrections and replay', async ()
         await see('Clear daily average')
         await see('Add individual weigh-in')
         assert.equal(await panel.getByRole('button', { name: /Edit weight|Edit daily/ }).count(), 0)
+
+        await page.goto(journal + '/#analytics/trends?range=week&metrics=steps,weight&day=2030-04-03')
+        const measurements = page.getByRole('group', { name: 'Measurements' })
+        for (const metric of ['Calories', 'Protein', 'Caffeine']) {
+          await measurements.getByRole('button', { name: metric, exact: true }).click()
+        }
+        const trends = page.getByRole('table', { name: 'Trend details' })
+        for (const heading of ['Calories · kcal', 'Protein · g', 'Caffeine · mg']) {
+          await trends.getByRole('columnheader', { name: heading, exact: true }).waitFor()
+        }
+        const values = () => trends.getByRole('cell').allTextContents().then(items => items.map(item => item.trim()))
+        assert.deepEqual((await values()).slice(1, 4), ['700.5 · Partial', '77.625 · Partial', '0'])
+        await page.locator('.trend-row svg').nth(4).waitFor()
+        assert.equal(await page.locator('.trend-row svg').count(), 5)
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 360)
       } finally {
         await browser.close()
       }

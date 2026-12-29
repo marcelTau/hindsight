@@ -33,9 +33,10 @@ test('calendar periods use local date keys and inclusive boundaries', () => {
 test('bookmarks preserve dates, selection and day inspection through Track', () => {
   const today = '2024-02-29'
   const view = trendsRoute(
-    '#analytics/trends?range=custom&start=2024-02-28&end=2024-02-29&metrics=energy,weight&habits=2,3&day=2024-02-29',
+    '#analytics/trends?range=custom&start=2024-02-28&end=2024-02-29&metrics=energy,protein,caffeine,weight&habits=2,3&day=2024-02-29',
     today,
   )
+  assert.deepEqual(view.metrics, ['energy', 'protein', 'caffeine', 'weight'])
   const hash = trendsLink(view)
   assert.deepEqual(route(hash, '2024-03-01'), { analytics: true, trends: view })
   assert.deepEqual(route(trackLink(today, hash), today), { analytics: false, day: today, back: hash })
@@ -56,20 +57,24 @@ test('bookmarks preserve dates, selection and day inspection through Track', () 
 })
 
 test('trend summaries keep zeros, gaps, partials and daily weighting distinct', () => {
-  const empty = { happiness: null, steps: null, energy: null, weights: [], checked: [] }
+  const empty = { happiness: null, steps: null, energy: null, protein: null, caffeine: null, weights: [], checked: [] }
   const days: TrendDay[] = [
-    { ...empty, day: '2024-01-31', steps: { value: 0, complete: true } },
+    { ...empty, day: '2024-01-31', steps: { value: 0, complete: true }, caffeine: { value: 0, complete: true } },
     {
       ...empty, day: '2024-02-01', steps: { value: 8, complete: false },
       energy: { value: 500, complete: false },
+      protein: { value: 72.125, complete: true },
+      caffeine: { value: 95, complete: false },
       weights: [{ value: 100, unit: 'lb' }, { value: 54.640763, unit: 'kg' }],
       checked: [42],
     },
-    { ...empty, day: '2024-02-02', weights: [{ value: 60, unit: 'kg' }] },
+    { ...empty, day: '2024-02-02', weights: [{ value: 60, unit: 'kg' }], protein: { value: 75.875, complete: true } },
     { ...empty, day: '2024-02-03' },
   ]
   assert.deepEqual(metricCoverage(days, 'steps'), { value: 0, eligible: 4, included: 1, partial: 1 })
   assert.deepEqual(metricCoverage(days, 'energy'), { value: null, eligible: 4, included: 0, partial: 1 })
+  assert.deepEqual(metricCoverage(days, 'protein'), { value: 74, eligible: 4, included: 2, partial: 0 })
+  assert.deepEqual(metricCoverage(days, 'caffeine'), { value: 0, eligible: 4, included: 1, partial: 1 })
   assert.deepEqual(reading(days[1], 'steps'), { value: 8, complete: false })
   assert.deepEqual(metricCoverage(days, 'weight'), { value: 55, eligible: 4, included: 2, partial: 0 })
   const habit = { id: 42, name: 'Fold stars', start_day: '2024-02-01', end_day: '2024-02-02' }
@@ -124,7 +129,7 @@ test('trailing averages stay within the range and retain sparse and partial gaps
 test('bars start at zero and retain signed changes, fixed rating scales and outliers', () => {
   assert.deepEqual(scaleBounds([1, 10], 'happiness', false), { min: 0, max: 10, interval: 5 })
   assert.deepEqual(scaleBounds([0, 100], undefined, false), { min: 0, max: 100, interval: 50 })
-  for (const metric of ['steps', 'energy', 'weight'] as const) {
+  for (const metric of ['steps', 'energy', 'protein', 'caffeine', 'weight'] as const) {
     for (const readings of [[77, 77], [2380, 2400], [0, 5500]]) {
       const bounds = scaleBounds(readings, metric, false)
       assert.equal(bounds.min, 0)

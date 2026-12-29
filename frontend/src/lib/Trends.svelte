@@ -94,6 +94,7 @@
     ? display?.days.slice(Math.max(0, chosenIndex - windowSize + 1), chosenIndex + 1) : undefined)
   const monthSummaries = $derived(monthly ? rows.map(row => row.summarize(chosen?.days ?? [])) : [])
   const number = Intl.NumberFormat('en-GB', { maximumFractionDigits: 2 })
+  const dailyNumber = Intl.NumberFormat('en-GB', { maximumFractionDigits: 3 })
   const signed = Intl.NumberFormat('en-GB', { maximumFractionDigits: 2, signDisplay: 'exceptZero' })
 
   $effect(() => {
@@ -199,7 +200,7 @@
   function metricText(day: TrendDay, metric: Metric) {
     const item = reading(day, metric)
     if (!item) return '—'
-    return number.format(item.value) + (item.complete ? '' : ' · Partial')
+    return dailyNumber.format(item.value) + (item.complete ? '' : ' · Partial')
   }
 
   function averageText(value: number | null, unit: string) {
