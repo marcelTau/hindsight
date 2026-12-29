@@ -69,10 +69,15 @@ async fn read(State(pool): State<SqlitePool>, uri: Uri) -> Reply {
         readings.entry(day).or_default().happiness = Some(happiness);
     }
 
-    // Keep Track's ordering by instant, with undated weigh-ins first, but omit source metadata.
+    // Prefer actual weigh-ins over an imported average for the same day.
+    // A manual entry without a timestamp is still an individual reading.
     for row in sqlx::query(
-        "SELECT day, metric, amount, unit, complete FROM measurements
+        "SELECT day, metric, amount, unit, complete FROM measurements AS m
          WHERE day BETWEEN ? AND ? AND state = 'current' AND amount IS NOT NULL
+           AND NOT (metric='weight' AND observed_at IS NULL AND source!='manual'
+             AND EXISTS (SELECT 1 FROM measurements AS w
+                WHERE w.day=m.day AND w.metric='weight' AND w.state='current'
+                  AND (w.observed_at IS NOT NULL OR w.source='manual')))
          ORDER BY day, unixepoch(observed_at), id",
     )
     .bind(&first)

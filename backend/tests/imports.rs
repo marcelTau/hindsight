@@ -208,6 +208,56 @@ async fn no_journal_routes_or_unauthorized_writes() {
 }
 
 #[tokio::test]
+async fn daily_weight_shares_the_daily_token_and_updates_one_local_average() {
+    let mut settings = profiles();
+    settings.as_array_mut().unwrap().pop();
+    settings[0]["daily_weight"] = json!({"name":"Scale","alias":"summary",
+        "allow_any_source":true,"allow_missing":true});
+    let (_dir, receiver, journal) = configured(settings).await;
+    let mut body = daily();
+    body["data"]["metrics"].as_array_mut().unwrap().push(json!({
+        "name":"weight_body_mass","units":"kg",
+        "data":[{"date":"2030-04-03 00:00:00 +0200","qty":61.25}]
+    }));
+    for _ in 0..2 {
+        check(&receiver, post("a"), body.to_string(), 204).await;
+    }
+    let saved = read(&journal, VIEW).await;
+    assert_eq!(saved["steps"]["value"], 0);
+    assert_eq!(saved["energy"]["value"], 800.0);
+    assert_eq!(saved["weights"].as_array().unwrap().len(), 1);
+    assert_eq!(saved["weights"][0]["value"], 61.25);
+    assert!(saved["weights"][0]["observed_at"].is_null());
+    assert_eq!(saved["weights"][0]["daily_average"], true);
+
+    let group = &mut body["data"]["metrics"][2];
+    group["name"] = json!("weight");
+    group["data"][0]["source"] = json!("Scale|Other");
+    group["data"][0]["qty"] = json!(60.75);
+    check(&receiver, post("a"), body.to_string(), 204).await;
+    let updated = read(&journal, VIEW).await;
+    assert_eq!(updated["pending"], json!([]));
+    assert_eq!(updated["weights"].as_array().unwrap().len(), 1);
+    assert_eq!(updated["weights"][0]["value"], 60.75);
+    let report = read(
+        &journal,
+        "/api/v1/analytics?start=2030-04-03&end=2030-04-03",
+    )
+    .await;
+    assert_eq!(
+        report["days"][0]["weights"],
+        json!([{"value":60.75,"unit":"kg"}])
+    );
+
+    body["data"]["metrics"][0]["data"][0]["qty"] = json!(20);
+    let point = body["data"]["metrics"][2]["data"][0].clone();
+    body["data"]["metrics"][2]["data"] = json!([point, point]);
+    check(&receiver, post("a"), body.to_string(), 422).await;
+    check(&receiver, post("a"), weights().to_string(), 422).await;
+    assert_eq!(read(&journal, VIEW).await, updated);
+}
+
+#[tokio::test]
 async fn body_mass_uses_the_weight_profile_and_replay_identity() {
     for unit in ["kg", "lb"] {
         let (_dir, receiver, journal) = setup().await;

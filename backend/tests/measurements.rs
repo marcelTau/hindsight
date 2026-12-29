@@ -290,6 +290,58 @@ async fn weight_identity_uses_instant_and_preserves_local_date() {
 }
 
 #[tokio::test]
+async fn daily_average_respects_manual_weights_and_clears() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = open(&dir.path().join("test.sqlite")).await.unwrap();
+    let app = router(pool.clone());
+    let avg = Sample {
+        metric: "daily_weight",
+        observed_at: STEPS.observed_at,
+        ..MASS
+    };
+    import(&pool, &[avg]).await.unwrap();
+    let initial = get(&app, VIEW).await;
+    let id = &initial["weights"][0]["id"];
+    request(
+        &app,
+        VIEW,
+        json!({"action":"set","id":id,"metric":"weight",
+        "value":62,"unit":"kg","observed_at":null}),
+        409,
+    )
+    .await;
+    assert_eq!(get(&app, VIEW).await, initial);
+    edit(
+        &app,
+        json!({"action":"set","metric":"weight","value":132,"unit":"lb","observed_at":null}),
+    )
+    .await;
+    let report = get(&app, "/api/v1/analytics?start=2030-04-03&end=2030-04-03").await;
+    assert_eq!(
+        report["days"][0]["weights"],
+        json!([{"value":132.0,"unit":"lb"}])
+    );
+    let cleared = edit(&app, json!({"action":"clear","id":id})).await;
+    import(&pool, &[avg]).await.unwrap();
+    let revised = Sample { value: 61.5, ..avg };
+    import(&pool, &[revised]).await.unwrap();
+    let review = get(&app, VIEW).await;
+    assert_eq!(review["weights"], cleared["weights"]);
+    assert_eq!(review["pending"][0]["daily_average"], true);
+    assert_eq!(review["pending"][0]["value"], 61.5);
+    let manual = &review["weights"][0]["id"];
+    let accepted = edit(
+        &app,
+        json!({"action":"accept","id":review["pending"][0]["id"],"replace":manual}),
+    )
+    .await;
+    assert_eq!(accepted["weights"].as_array().unwrap().len(), 1);
+    assert_eq!(accepted["weights"][0]["value"], 61.5);
+    import(&pool, &[MASS]).await.unwrap();
+    assert_eq!(get(&app, VIEW).await["weights"], accepted["weights"]);
+}
+
+#[tokio::test]
 async fn invalid_input_rolls_back_even_after_a_valid_sample() {
     let dir = tempfile::tempdir().unwrap();
     let pool = open(&dir.path().join("test.sqlite")).await.unwrap();

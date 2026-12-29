@@ -6,7 +6,7 @@
   type Metric = 'steps' | 'energy' | 'weight'
   type Reading = {
     id: number, metric: Metric, value: number, unit: string, source: string,
-    observed_at: string | null, complete: boolean
+    observed_at: string | null, complete: boolean, daily_average?: boolean
   }
   type View = {
     steps: Reading | null, energy: Reading | null, weights: Reading[], pending: Reading[],
@@ -29,7 +29,7 @@
   const path = $derived('days/' + entry.day + '/measurements')
   const labels = { steps: 'Steps', energy: 'Food', weight: 'Weight' }
   const format = (reading: Reading) => reading.value.toLocaleString('en-GB') + ' ' + reading.unit
-  const time = (item: Reading) => item.observed_at?.slice(11, 19) ?? 'Time unknown'
+  const time = (item: Reading) => item.daily_average ? 'Daily average' : item.observed_at?.slice(11, 19) ?? 'Time unknown'
   const stamp = (date: string) => new Date(date).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' })
 
   const metrics: Metric[] = ['steps', 'energy', 'weight']
@@ -39,6 +39,7 @@
   })))
   const pending = $derived(view?.pending.map(item => ({
     item, current: item.metric === 'weight' ? null : view?.[item.metric],
+    average: item.daily_average && view?.weights.find(w => w.daily_average),
   })) ?? [])
 
   function clear() {
@@ -132,12 +133,20 @@
                 <div class="reading">
                   <span>{format(item)}</span>
                   <small>{time(item)} · {item.source}</small>
-                  <button class="link" onclick={() => edit('weight', item)}>Edit weight at {time(item)}</button>
+                  {#if item.daily_average}
+                    <button class="link" onclick={() => {
+                      if (window.confirm('Clear this imported daily average?')) save({ action: 'clear', id: item.id })
+                    }}>Clear daily average</button>
+                  {:else}
+                    <button class="link" onclick={() => edit('weight', item)}>Edit weight at {time(item)}</button>
+                  {/if}
                 </div>
               {:else}
                 <span>No weigh-ins</span>
               {/each}
-              <button class="link" onclick={() => edit('weight')}>Add weight</button>
+              <button class="link" onclick={() => edit('weight')}>
+                {view.weights.some(w => w.daily_average) ? 'Add individual weigh-in' : 'Add weight'}
+              </button>
             {:else}
               {#if total}
                 <span>{format(total)}</span>
@@ -165,14 +174,18 @@
           </div>
         {/each}
       </div>
-      {#each pending as { item, current } (item.id)}
+      {#each pending as { item, current, average } (item.id)}
         <div class="review">
           <h3>Review {labels[item.metric].toLowerCase()}</h3>
           <span>{format(item)} · {item.source}{item.metric === 'weight' ? ' · ' + time(item) : ''}</span>
           <div class="actions">
             {#if item.metric === 'weight'}
-              <button onclick={() => save({ action: 'accept', id: item.id, replace: null })}>Keep as separate reading</button>
-              {#each view.weights as old (old.id)}
+              {#if !average}
+                <button onclick={() => save({ action: 'accept', id: item.id, replace: null })}>
+                  {item.daily_average ? 'Keep daily average' : 'Keep as separate reading'}
+                </button>
+              {/if}
+              {#each average ? [average] : view.weights as old (old.id)}
                 <button onclick={() => save({ action: 'accept', id: item.id, replace: old.id })}>
                   Replace {format(old)} · {time(old)}
                 </button>
