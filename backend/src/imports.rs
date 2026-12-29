@@ -103,7 +103,25 @@ struct Export {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Data {
-    metrics: Vec<Metric>,
+    metrics: Vec<Group>,
+}
+
+// Unknown metrics may have a different point schema. The fallback identifies
+// the group but is never accepted as a reading for an enabled metric.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Group {
+    Standard(Metric),
+    Other { name: String },
+}
+
+impl Group {
+    fn name(&self) -> &str {
+        match self {
+            Self::Standard(group) => &group.name,
+            Self::Other { name } => name,
+        }
+    }
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -120,17 +138,38 @@ struct Point {
     source: Option<String>,
 }
 
-fn decode(bytes: &[u8]) -> Result<Export, Status> {
+fn decode(bytes: &[u8], profile: &Profile) -> Result<Export, Status> {
     // Serde also accepts positional arrays for structs. Require named objects
     // and deserialize the original bytes so duplicate fields fail validation.
     let json: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| Status::BAD_REQUEST)?;
+    let mut count = 0;
     for group in json["data"]["metrics"].as_array().ok_or(INVALID)? {
         let points = group["data"].as_array().ok_or(INVALID)?;
-        if !points.iter().all(|p| p.is_object()) {
+        count += points.len();
+        if count > 512 {
+            return Err(Status::PAYLOAD_TOO_LARGE);
+        }
+        let name = group["name"].as_str().ok_or(INVALID)?;
+        if name.trim().is_empty()
+            || (profile.source(name).is_some_and(Option::is_some)
+                && !points.iter().all(|p| p.is_object()))
+        {
             return Err(INVALID);
         }
     }
     serde_json::from_slice(bytes).map_err(|_| INVALID)
+}
+
+impl Profile {
+    // Distinguish unknown names from recognized metrics disabled for this token.
+    fn source(&self, name: &str) -> Option<&Option<Source>> {
+        match name {
+            "step_count" => Some(&self.steps),
+            "dietary_energy" => Some(&self.energy),
+            "weight" => Some(&self.weight),
+            _ => None,
+        }
+    }
 }
 
 fn timestamp(value: &str) -> Result<String, Status> {
@@ -142,23 +181,49 @@ fn timestamp(value: &str) -> Result<String, Status> {
     Ok(at.format("%Y-%m-%dT%H:%M:%S%:z").to_string())
 }
 
+fn log_label(name: &str) -> &str {
+    if name.len() <= 48
+        && name.starts_with(|c: char| c.is_ascii_lowercase())
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+    {
+        name
+    } else {
+        "[redacted]"
+    }
+}
+
 async fn store(pool: &SqlitePool, profile: &Profile, export: Export) -> Result<Status, Status> {
     let mut times = Vec::new();
     let mut rows = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    for group in &export.data.metrics {
-        let (metric, unit, source) = match (group.name.as_str(), group.units.as_str()) {
-            ("step_count", "count") => ("steps", "steps", &profile.steps),
-            ("dietary_energy", "kcal") => ("energy", "kcal", &profile.energy),
-            ("weight", unit @ ("kg" | "lb")) => ("weight", unit, &profile.weight),
+    let mut disabled = false;
+    for incoming in &export.data.metrics {
+        let name = incoming.name();
+        let Some(source) = profile.source(name) else {
+            eprintln!(
+                "Health import skipped unsupported metric: {}",
+                log_label(name)
+            );
+            continue;
+        };
+        let Some(source) = source else {
+            eprintln!("Health import skipped metric disabled for profile: {name}");
+            disabled = true;
+            continue;
+        };
+        let Group::Standard(group) = incoming else {
+            return Err(INVALID);
+        };
+        let (metric, unit) = match (name, group.units.as_str()) {
+            ("step_count", "count") => ("steps", "steps"),
+            ("dietary_energy", "kcal") => ("energy", "kcal"),
+            ("weight", unit @ ("kg" | "lb")) => ("weight", unit),
             _ => return Err(INVALID),
         };
-        let source = source.as_ref().ok_or(INVALID)?;
         if !seen.insert(metric) {
             return Err(INVALID);
-        }
-        if rows.len() + group.data.len() > 512 {
-            return Err(Status::PAYLOAD_TOO_LARGE);
         }
         for p in &group.data {
             match &p.source {
@@ -174,6 +239,10 @@ async fn store(pool: &SqlitePool, profile: &Profile, export: Export) -> Result<S
             times.push(timestamp(&p.date)?);
             rows.push((metric, unit, source.alias.as_str(), p.qty));
         }
+    }
+    // Keep a wrong-profile upload visible to the sender.
+    if disabled && seen.is_empty() {
+        return Err(INVALID);
     }
     let samples: Vec<_> = rows
         .into_iter()
@@ -235,5 +304,19 @@ async fn receive(
     let bytes = to_bytes(req.into_body(), LIMIT)
         .await
         .map_err(|_| Status::PAYLOAD_TOO_LARGE)?;
-    store(&pool, profile, decode(&bytes)?).await
+    store(&pool, profile, decode(&bytes, profile)?).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::log_label;
+
+    #[test]
+    fn skipped_metric_labels_are_bounded_and_single_line() {
+        assert_eq!(log_label("active_energy"), "active_energy");
+        assert_eq!(log_label("vitamin_b12"), "vitamin_b12");
+        for invalid in ["bad\nlabel", "private value", &"a".repeat(64)] {
+            assert_eq!(log_label(invalid), "[redacted]");
+        }
+    }
 }
