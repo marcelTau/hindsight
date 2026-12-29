@@ -77,6 +77,8 @@ pub async fn import(pool: &SqlitePool, samples: &[Sample<'_>]) -> Result<(), Imp
     } in samples
     {
         let daily = metric != "weight";
+        let average = metric == "daily_weight";
+        let metric = if average { "weight" } else { metric };
         let day = local_day(observed_at, daily).ok_or(ImportError::Invalid)?;
         let amount = amount(metric, unit, value).ok_or(ImportError::Invalid)?;
         if source.is_empty()
@@ -90,7 +92,9 @@ pub async fn import(pool: &SqlitePool, samples: &[Sample<'_>]) -> Result<(), Imp
         }
 
         // Match a weight by instant even if the offset changed on a repeat.
-        let key = if daily {
+        let key = if average {
+            "day = ? AND observed_at IS NULL"
+        } else if daily {
             "day = ?"
         } else {
             "unixepoch(observed_at) = unixepoch(?)"
@@ -116,7 +120,28 @@ pub async fn import(pool: &SqlitePool, samples: &[Sample<'_>]) -> Result<(), Imp
             continue;
         }
 
-        let conflict: bool = if daily {
+        let conflict: bool = if average {
+            // A summary has a local day, never an invented weigh-in time.
+            // Only supersede an active summary from this feed. Keep manual
+            // edits, clears and individual readings protected across retries.
+            let prior: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM measurements WHERE day=? AND metric='weight')",
+            )
+            .bind(day)
+            .fetch_one(&mut *tx)
+            .await?;
+            let replaced = sqlx::query(
+                "UPDATE measurements SET state='retired'
+                 WHERE day=? AND metric='weight' AND state='current'
+                   AND source=? AND observed_at IS NULL AND received_at IS NOT NULL",
+            )
+            .bind(day)
+            .bind(source)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+            prior && replaced == 0
+        } else if daily {
             sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM measurements
                 WHERE day = ? AND metric = ? AND state = 'current')",
@@ -147,9 +172,9 @@ pub async fn import(pool: &SqlitePool, samples: &[Sample<'_>]) -> Result<(), Imp
         .bind(amount)
         .bind(unit)
         .bind(source)
-        .bind(observed_at)
+        .bind((!average).then_some(observed_at))
         .bind(&received)
-        .bind(!daily)
+        .bind(metric == "weight")
         .bind(if conflict { "pending" } else { "current" })
         .execute(&mut *tx)
         .await?;

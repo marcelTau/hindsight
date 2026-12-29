@@ -16,7 +16,8 @@ test('isolated uploads reach Track and survive corrections and replay', async ()
   const scaleToken = randomBytes(32).toString('hex')
   try {
     await writeFile(config, JSON.stringify([
-      { token, steps: { name: 'Counter', alias: 'counter' }, energy: { name: 'Log', alias: 'food' } },
+      { token, steps: { name: 'Counter', alias: 'counter' }, energy: { name: 'Log', alias: 'food' },
+        daily_weight: { name: 'Scale', alias: 'summary' } },
       { token: scaleToken, weight: { name: 'Scale', alias: 'scale' } },
     ]), { mode: 0o600 })
     const child = spawn('./target/debug/hindsight', ['--port', '0'], {
@@ -40,6 +41,9 @@ test('isolated uploads reach Track and survive corrections and replay', async ()
       const daily = (calories: number, steps = 33) => JSON.stringify({ data: { metrics: [
         { name: 'step_count', units: 'count', data: [{ date, qty: steps, source: 'Counter' }] },
         { name: 'dietary_energy', units: 'kcal', data: [{ date, qty: calories, source: 'Log' }] },
+        { name: 'weight_body_mass', units: 'kg', data: [
+          { date: '2030-04-02 00:00:00 +0200', qty: 62.25, source: 'Scale' },
+        ] },
       ] } })
       const body = daily(800)
       const weights = JSON.stringify({ data: { metrics: [{
@@ -111,6 +115,9 @@ test('isolated uploads reach Track and survive corrections and replay', async ()
         await see('manual · Complete')
         assert.equal(await panel.getByText('Review food', { exact: true }).count(), 0)
         assert.equal(await page.locator('#note').inputValue(), 'Draft')
+        await page.goto(journal + '/#track/2030-04-02')
+        await see('Daily average · summary')
+        await see('62.25 kg')
       } finally {
         await browser.close()
       }

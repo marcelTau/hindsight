@@ -43,9 +43,12 @@ async fn view(db: &mut SqliteConnection, day: &str) -> Reply {
         } else {
             json!(amount as f64 / 1000.0)
         };
-        let reading = json!({"id":row.get::<i64,_>("id"),"metric":metric,"value":value,
+        let mut reading = json!({"id":row.get::<i64,_>("id"),"metric":metric,"value":value,
             "unit":row.get::<&str,_>("unit"),"source":row.get::<&str,_>("source"),
             "observed_at":row.get::<Option<String>,_>("observed_at"),"complete":row.get::<bool,_>("complete")});
+        if metric == "weight" && reading["observed_at"].is_null() && reading["source"] != "manual" {
+            reading["daily_average"] = json!(true);
+        }
         if row.get::<&str, _>("state") == "pending" {
             result["pending"].as_array_mut().unwrap().push(reading);
         } else if metric == "weight" {
@@ -107,6 +110,18 @@ async fn accept(
     if metric == "weight" {
         if !replace.is_null() {
             retire_weight(db, day, id(replace)?).await?;
+        }
+        // An aggregate cannot be accepted as a second daily average.
+        let duplicate: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM measurements p JOIN measurements c USING(day, metric)
+             WHERE p.id=? AND p.observed_at IS NULL AND c.observed_at IS NULL
+             AND c.source!='manual' AND c.state='current')",
+        )
+        .bind(candidate)
+        .fetch_one(&mut *db)
+        .await?;
+        if duplicate {
+            return Err(conflict());
         }
     } else {
         // Require the id the user actually saw. A cleared total has no visible id.

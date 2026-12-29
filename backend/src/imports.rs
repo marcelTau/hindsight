@@ -46,12 +46,13 @@ struct Profile {
     token: String,
     steps: Option<Source>,
     energy: Option<Source>,
+    daily_weight: Option<Source>,
     weight: Option<Source>,
 }
 
 impl Profile {
     fn valid(&self) -> bool {
-        let daily = self.steps.is_some() || self.energy.is_some();
+        let daily = self.steps.is_some() || self.energy.is_some() || self.daily_weight.is_some();
         self.token.len() == 64
             && self.token.bytes().all(|b| b.is_ascii_hexdigit())
             && daily != self.weight.is_some()
@@ -60,7 +61,7 @@ impl Profile {
                 .weight
                 .as_ref()
                 .is_none_or(|s| !s.allow_missing && !s.allow_any_source)
-            && [&self.steps, &self.energy, &self.weight]
+            && [&self.steps, &self.energy, &self.daily_weight, &self.weight]
                 .into_iter()
                 .flatten()
                 .all(Source::valid)
@@ -175,6 +176,7 @@ impl Profile {
         match name {
             "step_count" => Some(&self.steps),
             "dietary_energy" => Some(&self.energy),
+            "weight" if self.daily_weight.is_some() => Some(&self.daily_weight),
             "weight" => Some(&self.weight),
             _ => None,
         }
@@ -231,6 +233,9 @@ async fn store(pool: &SqlitePool, profile: &Profile, export: Export) -> Result<S
         let (metric, unit) = match (name, group.units.as_str()) {
             ("step_count", "count") => ("steps", "steps"),
             ("dietary_energy", "kcal") => ("energy", "kcal"),
+            ("weight", unit @ ("kg" | "lb")) if profile.daily_weight.is_some() => {
+                ("daily_weight", unit)
+            }
             ("weight", unit @ ("kg" | "lb")) => ("weight", unit),
             _ => return Err(INVALID),
         };

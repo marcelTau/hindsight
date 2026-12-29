@@ -6,7 +6,7 @@
   type Metric = 'steps' | 'energy' | 'weight'
   type Reading = {
     id: number, metric: Metric, value: number, unit: string, source: string,
-    observed_at: string | null, complete: boolean
+    observed_at: string | null, complete: boolean, daily_average?: boolean
   }
   type View = {
     steps: Reading | null, energy: Reading | null, weights: Reading[], pending: Reading[],
@@ -29,7 +29,7 @@
   const path = $derived('days/' + entry.day + '/measurements')
   const labels = { steps: 'Steps', energy: 'Food', weight: 'Weight' }
   const format = (reading: Reading) => reading.value.toLocaleString('en-GB') + ' ' + reading.unit
-  const time = (item: Reading) => item.observed_at?.slice(11, 19) ?? 'Time unknown'
+  const time = (item: Reading) => item.daily_average ? 'Daily average' : item.observed_at?.slice(11, 19) ?? 'Time unknown'
   const stamp = (date: string) => new Date(date).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' })
 
   const metrics: Metric[] = ['steps', 'energy', 'weight']
@@ -132,7 +132,9 @@
                 <div class="reading">
                   <span>{format(item)}</span>
                   <small>{time(item)} · {item.source}</small>
-                  <button class="link" onclick={() => edit('weight', item)}>Edit weight at {time(item)}</button>
+                  <button class="link" onclick={() => edit('weight', item)}>
+                    {item.daily_average ? 'Edit daily average' : 'Edit weight at ' + time(item)}
+                  </button>
                 </div>
               {:else}
                 <span>No weigh-ins</span>
@@ -171,7 +173,11 @@
           <span>{format(item)} · {item.source}{item.metric === 'weight' ? ' · ' + time(item) : ''}</span>
           <div class="actions">
             {#if item.metric === 'weight'}
-              <button onclick={() => save({ action: 'accept', id: item.id, replace: null })}>Keep as separate reading</button>
+              {#if !item.daily_average || !view.weights.some(w => w.daily_average)}
+                <button onclick={() => save({ action: 'accept', id: item.id, replace: null })}>
+                  {item.daily_average ? 'Keep daily average' : 'Keep as separate reading'}
+                </button>
+              {/if}
               {#each view.weights as old (old.id)}
                 <button onclick={() => save({ action: 'accept', id: item.id, replace: old.id })}>
                   Replace {format(old)} · {time(old)}
