@@ -316,8 +316,19 @@ async fn receive(
     State((pool, profiles)): State<(SqlitePool, Arc<Vec<Profile>>)>,
     req: Request,
 ) -> Result<Status, Status> {
+    let diagnostics = (std::env::var("HINDSIGHT_DEBUG_UPLOAD").as_deref() == Ok("1"))
+        .then_some(Path::new("/diagnostics"));
+    receive_upload(&pool, &profiles, req, diagnostics).await
+}
+
+async fn receive_upload(
+    pool: &SqlitePool,
+    profiles: &[Profile],
+    req: Request,
+    diagnostics: Option<&Path>,
+) -> Result<Status, Status> {
     let headers = req.headers();
-    let profile = authenticate(headers, &profiles)?;
+    let profile = authenticate(headers, profiles)?;
     if req.uri().query().is_some() {
         return Err(Status::BAD_REQUEST);
     }
@@ -340,12 +351,116 @@ async fn receive(
     let bytes = to_bytes(req.into_body(), LIMIT)
         .await
         .map_err(|_| Status::PAYLOAD_TOO_LARGE)?;
-    store(&pool, profile, decode(&bytes, profile)?).await
+    let result = match decode(&bytes, profile) {
+        Ok(export) => store(pool, profile, export).await,
+        Err(status) => Err(status),
+    };
+    if let Some(dir) = diagnostics {
+        let status = result.unwrap_or_else(|s| s);
+        if snapshot(dir, &bytes, status).is_err() {
+            eprintln!("Could not save private upload diagnostic");
+        }
+    }
+    result
+}
+
+// Only the latest completed request. Use a private tmpfs separate from journal
+// backups and publish atomically so a local reader never sees half a request.
+fn snapshot(dir: &Path, bytes: &[u8], status: Status) -> std::io::Result<()> {
+    use std::{fs, io::Write, os::unix::fs::OpenOptionsExt, sync::Mutex};
+    static LOCK: Mutex<()> = Mutex::new(());
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let tmp = dir.join(".pending");
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)?;
+    let record = serde_json::json!({
+        "completed_utc": DateTime::<chrono::Utc>::from(std::time::SystemTime::now()).to_rfc3339(),
+        "http_status": status.as_u16(),
+        "payload": serde_json::from_slice::<serde_json::Value>(bytes)
+            .unwrap_or_else(|_| serde_json::json!("[invalid JSON omitted]")),
+    });
+    let result = (|| {
+        let mut file = std::io::BufWriter::new(file);
+        serde_json::to_writer_pretty(&mut file, &record)?;
+        file.write_all(b"\n")?;
+        file.flush()?;
+        fs::rename(&tmp, dir.join("latest.json"))
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(tmp);
+    }
+    result
 }
 
 #[cfg(test)]
 mod tests {
     use super::log_label;
+
+    #[tokio::test]
+    async fn diagnostic_is_private_optional_and_includes_rejected_groups() {
+        use super::*;
+        use std::{fs, os::unix::fs::PermissionsExt};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("latest.json");
+        let pool = crate::open(&dir.path().join("example.sqlite"))
+            .await
+            .unwrap();
+        let token = "a".repeat(64);
+        let profiles = serde_json::from_value::<Vec<Profile>>(serde_json::json!([{
+            "token": token, "steps": {"name":"Counter","alias":"trial"}
+        }]))
+        .unwrap();
+        let request = |secret: &str, body: &str| {
+            Request::post("/imports/v1/health")
+                .header("Authorization", format!("Bearer {secret}"))
+                .header("Content-Type", "application/json")
+                .body(axum::body::Body::from(body.to_owned()))
+                .unwrap()
+        };
+        let body = r#"{"data":{"metrics":[{"name":"step_count","units":"count","data":[{"date":"2030-04-03 00:00:00 +0200","qty":5,"source":"Counter"}]},{"name":"other","data":[]}]}}"#;
+        let enabled = Some(dir.path());
+        assert_eq!(
+            receive_upload(&pool, &profiles, request(&token, body), None).await,
+            Ok(Status::NO_CONTENT)
+        );
+        assert_eq!(
+            receive_upload(&pool, &profiles, request(&"b".repeat(64), body), enabled).await,
+            Err(Status::UNAUTHORIZED)
+        );
+        assert!(!path.exists());
+        assert_eq!(
+            receive_upload(&pool, &profiles, request(&token, body), enabled).await,
+            Ok(Status::NO_CONTENT)
+        );
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(!text.contains(&token));
+        assert!(text.lines().count() > 5);
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let record: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(record["http_status"], 204);
+        assert_eq!(
+            record["payload"],
+            serde_json::from_str::<serde_json::Value>(body).unwrap()
+        );
+        assert_eq!(
+            receive_upload(&pool, &profiles, request(&token, "{}"), enabled).await,
+            Err(INVALID)
+        );
+        let record: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(record["http_status"], 422);
+        assert_eq!(record["payload"], serde_json::json!({}));
+        assert_eq!(
+            receive_upload(&pool, &profiles, request(&token, "broken"), enabled).await,
+            Err(Status::BAD_REQUEST)
+        );
+        assert!(!fs::read_to_string(&path).unwrap().contains("broken"));
+    }
 
     #[test]
     fn skipped_metric_labels_are_bounded_and_single_line() {
