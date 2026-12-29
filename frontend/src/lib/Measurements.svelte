@@ -2,8 +2,8 @@
   import { untrack } from 'svelte'
   import type { Day } from './journal.ts'
   import { request } from './live.ts'
+  import { formatMetric, type Nutrition } from './trends.ts'
 
-  type Nutrition = 'energy' | 'protein' | 'caffeine'
   type Metric = 'steps' | 'weight' | Nutrition
   type Reading = {
     id: number, metric: Metric, value: number, unit: string, source: string,
@@ -38,7 +38,8 @@
     steps: 'Confirm steps', energy: 'Mark food log complete',
     protein: 'Mark protein complete', caffeine: 'Mark caffeine complete',
   }
-  const format = (reading: Reading) => reading.value.toLocaleString('en-GB') + ' ' + reading.unit
+  const number = Intl.NumberFormat('en-GB')
+  const format = (reading: Reading) => formatMetric(reading.value, reading.metric, number) + ' ' + reading.unit
   const time = (item: Reading) => item.daily_average ? 'Daily average' : item.observed_at?.slice(11, 19) ?? 'Time unknown'
   const stamp = (date: string) => new Date(date).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' })
 
