@@ -62,13 +62,56 @@ async fn read(app: &Router, path: &str) -> Value {
 }
 
 async fn setup() -> (tempfile::TempDir, Router, Router) {
+    configured(profiles()).await
+}
+
+async fn configured(settings: Value) -> (tempfile::TempDir, Router, Router) {
     let dir = tempfile::tempdir().unwrap();
     let pool = open(&dir.path().join("test.sqlite")).await.unwrap();
     let config = dir.path().join("config");
-    fs::write(&config, profiles().to_string()).unwrap();
+    fs::write(&config, settings.to_string()).unwrap();
     fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
     let receiver = imports::router(pool.clone(), &config).unwrap();
     (dir, receiver, router(pool))
+}
+
+#[tokio::test]
+async fn variable_step_labels_share_one_daily_total_only_when_enabled() {
+    let mut body = daily();
+    body["data"]["metrics"][0]["data"][0]["source"] = json!("Counter|Other");
+    let (_dir, strict, _) = setup().await;
+    check(&strict, post("a"), body.to_string(), 422).await;
+
+    let mut settings = profiles();
+    settings[0]["steps"]["allow_any_source"] = json!(true);
+    settings[0]["steps"]["allow_missing"] = json!(false);
+    let (_dir, receiver, journal) = configured(settings).await;
+    for label in [json!(null), json!(" "), json!("bad\nlabel")] {
+        body["data"]["metrics"][0]["data"][0]["source"] = label;
+        check(&receiver, post("a"), body.to_string(), 422).await;
+    }
+    for label in ["Counter|Other", "Other", "Counter"] {
+        body["data"]["metrics"][0]["data"][0]["source"] = json!(label);
+        check(&receiver, post("a"), body.to_string(), 204).await;
+    }
+    let saved = read(&journal, VIEW).await;
+    assert_eq!(saved["steps"]["source"], "steps");
+    assert_eq!(saved["pending"], json!([]));
+
+    let mut other = body["data"]["metrics"][0]["data"][0].clone();
+    other["source"] = json!("Other");
+    other["qty"] = json!(35);
+    body["data"]["metrics"][0]["data"]
+        .as_array_mut()
+        .unwrap()
+        .push(other.clone());
+    check(&receiver, post("a"), body.to_string(), 422).await;
+    assert_eq!(read(&journal, VIEW).await, saved);
+    body["data"]["metrics"][0]["data"] = json!([other]);
+    check(&receiver, post("a"), body.to_string(), 204).await;
+    let updated = read(&journal, VIEW).await;
+    assert_eq!(updated["steps"]["value"], 0);
+    assert_eq!(updated["pending"].as_array().unwrap().len(), 1);
 }
 
 #[tokio::test]
@@ -208,6 +251,12 @@ async fn require_private_configuration_and_support_rotation() {
     fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
     assert!(load().is_none());
     fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    for (index, metric) in [(0, "energy"), (1, "weight")] {
+        let mut invalid = profiles();
+        invalid[index][metric]["allow_any_source"] = json!(true);
+        fs::write(&file, invalid.to_string()).unwrap();
+        assert!(load().is_none());
+    }
     let mut config = profiles();
     config[0]["token"] = config[1]["token"].clone();
     fs::write(&file, config.to_string()).unwrap();

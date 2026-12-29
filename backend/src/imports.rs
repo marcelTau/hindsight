@@ -23,6 +23,8 @@ struct Source {
     alias: String,
     #[serde(default)]
     allow_missing: bool,
+    #[serde(default)]
+    allow_any_source: bool,
 }
 
 impl Source {
@@ -53,7 +55,11 @@ impl Profile {
         self.token.len() == 64
             && self.token.bytes().all(|b| b.is_ascii_hexdigit())
             && daily != self.weight.is_some()
-            && self.weight.as_ref().is_none_or(|s| !s.allow_missing)
+            && self.energy.as_ref().is_none_or(|s| !s.allow_any_source)
+            && self
+                .weight
+                .as_ref()
+                .is_none_or(|s| !s.allow_missing && !s.allow_any_source)
             && [&self.steps, &self.energy, &self.weight]
                 .into_iter()
                 .flatten()
@@ -156,6 +162,11 @@ async fn store(pool: &SqlitePool, profile: &Profile, export: Export) -> Result<S
         }
         for p in &group.data {
             match &p.source {
+                Some(name) if source.allow_any_source => {
+                    if name.trim().is_empty() || name.chars().any(char::is_control) {
+                        return Err(INVALID);
+                    }
+                }
                 Some(name) if name == &source.name => (),
                 None if source.allow_missing => (),
                 _ => return Err(INVALID),
