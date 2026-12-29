@@ -109,6 +109,10 @@ pub async fn import(pool: &SqlitePool, samples: &[Sample<'_>]) -> Result<(), Imp
         .await?
         .rows_affected();
         if repeated > 0 {
+            // A previous receiver may already have queued this running total.
+            if metric == "steps" {
+                advance_steps(&mut tx, day, source, amount).await?;
+            }
             continue;
         }
 
@@ -149,8 +153,56 @@ pub async fn import(pool: &SqlitePool, samples: &[Sample<'_>]) -> Result<(), Imp
         .bind(if conflict { "pending" } else { "current" })
         .execute(&mut *tx)
         .await?;
+        if conflict && metric == "steps" {
+            advance_steps(&mut tx, day, source, amount).await?;
+        }
     }
     tx.commit().await?;
+    Ok(())
+}
+
+// A running count can advance without treating receipt time as export time.
+// Only consider the submitted candidate. Never resurrect a retired reading.
+async fn advance_steps(
+    db: &mut SqliteConnection,
+    day: &str,
+    source: &str,
+    amount: i64,
+) -> Result<(), sqlx::Error> {
+    let pair: Option<(i64, i64, i64)> = sqlx::query_as(
+        "SELECT c.id, c.amount, p.id FROM measurements c
+         JOIN measurements p USING(day, metric, source)
+         WHERE c.day=? AND c.metric='steps' AND c.source=?
+           AND c.state='current' AND c.complete=0 AND c.received_at IS NOT NULL
+           AND p.state='pending' AND p.id>c.id AND p.amount=? AND p.amount>c.amount",
+    )
+    .bind(day)
+    .bind(source)
+    .bind(amount)
+    .fetch_optional(&mut *db)
+    .await?;
+    let Some((current, previous, candidate)) = pair else {
+        return Ok(());
+    };
+    // Retain snapshots for replay detection, including superseded increases
+    // queued by older receivers. Keep downward corrections available for review.
+    sqlx::query(
+        "UPDATE measurements SET state='retired'
+         WHERE id=? OR (day=? AND metric='steps' AND source=? AND state='pending'
+           AND id>? AND amount>? AND amount<?)",
+    )
+    .bind(current)
+    .bind(day)
+    .bind(source)
+    .bind(current)
+    .bind(previous)
+    .bind(amount)
+    .execute(&mut *db)
+    .await?;
+    sqlx::query("UPDATE measurements SET state='current' WHERE id=?")
+        .bind(candidate)
+        .execute(db)
+        .await?;
     Ok(())
 }
 
