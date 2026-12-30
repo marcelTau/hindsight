@@ -14,9 +14,8 @@
     weights: Reading[],
     last_import: Partial<Record<Metric, string>>
   }
-  let { entry, busy, stepDraft, begin, finish, syncSteps }: {
-    entry: Day, busy: boolean, stepDraft: boolean, begin: () => void, finish: () => void,
-    syncSteps: (value: Day['steps']) => void
+  let { entry, busy, begin, finish }: {
+    entry: Day, busy: boolean, begin: () => void, finish: () => void,
   } = $props()
   let view = $state<View>()
   let error = $state('')
@@ -47,14 +46,6 @@
       : { action: 'set', metric: editing, value: null })
   }
 
-  function show(next: View) {
-    view = next
-    const s = next.steps
-    if (!stepDraft) syncSteps(s ? {
-      total: s.value, source: s.source, observed_at: s.observed_at, unit: 'steps',
-    } : null)
-  }
-
   async function load() {
     const current = ++generation
     loading = true
@@ -62,7 +53,7 @@
     status = ''
     try {
       const next = await request<View>(path, { cache: 'no-store' })
-      if (current === generation) show(next)
+      if (current === generation) view = next
     } catch {
       if (current === generation) error = 'Could not load measurements.'
     } finally {
@@ -83,11 +74,11 @@
     status = ''
     error = ''
     try {
-      show(await request<View>(path, {
+      view = await request<View>(path, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(change),
-      }))
+      })
       editing = undefined
       status = 'Measurement saved.'
     } catch {
@@ -155,10 +146,6 @@
                 <button class="link" onclick={() => edit(metric, total ?? undefined)}>
                   {total ? 'Edit' : 'Add'} {labels[metric].toLowerCase()}
                 </button>
-              {:else if stepDraft}
-                <small>Unsaved step edit above.</small>
-              {:else}
-                <small>Edit daily steps above.</small>
               {/if}
             {/if}
             {#if last}<small>Last import {stamp(last)}</small>{/if}
