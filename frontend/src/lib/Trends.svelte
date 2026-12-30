@@ -78,14 +78,9 @@
       ...row, baseline, marks, smoothed,
       summary: row.summarize(display?.days ?? []),
       values: (smoothed ? smoothed.map(point => point.value) : observed).map(convert),
-      partials: row.metric && !monthly && !relative ? groups.map(group => {
-        const value = reading(group.days[0], row.metric!)
-        return value && !value.complete ? value.value : null
-      }) : [],
     }
   }))
   const hasMeasurements = $derived(rows.some(row => !row.marks))
-  const hasPartials = $derived(rows.some(row => row.partials.some(value => value !== null)))
   const hasZero = $derived(rows.some(row => !row.marks && row.values.includes(0)))
   const inspected = $derived(rows.map(row => ({
     row, point: row.smoothed?.[chosenIndex], value: row.values[chosenIndex],
@@ -189,18 +184,13 @@
       const inactive = days - item.eligible
       return rate + (inactive ? ` · ${inactive} inactive` : '')
     }
-    const missing = item.eligible - item.included - item.partial
-    return [
-      `${item.included} / ${item.eligible} days`,
-      item.partial ? `${item.partial} partial` : '',
-      missing ? `${missing} missing` : '',
-    ].filter(Boolean).join(' · ')
+    const missing = item.eligible - item.included
+    return `${item.included} / ${item.eligible} days` + (missing ? ` · ${missing} missing` : '')
   }
 
   function metricText(day: TrendDay, metric: Metric) {
-    const item = reading(day, metric)
-    if (!item) return '—'
-    return formatMetric(item.value, metric, dailyNumber) + (item.complete ? '' : ' · Partial')
+    const value = reading(day, metric)
+    return value === null ? '—' : formatMetric(value, metric, dailyNumber)
   }
 
   function averageText(value: number | null, { unit, metric }: { unit: string, metric?: Metric }) {
@@ -341,7 +331,7 @@
               <small class="baseline-warning">Percentage unavailable for a zero baseline</small>
             {/if}
           </div>
-          <TrendChart {dates} values={row.values} partials={row.partials} color={row.color}
+          <TrendChart {dates} values={row.values} color={row.color}
             metric={row.metric} marks={row.marks} {mode} {crossYear} relative={relative && !row.marks}
             {active} axis={index === rows.length - 1} highlight={index => hover = index} {select}/>
         </div>
@@ -472,9 +462,6 @@
           <li><span class="key-mark bar" aria-hidden="true"></span>{monthly ? 'Monthly average' : windowSize ? 'Trailing average' : 'Daily reading'}</li>
           {#if hasZero}<li><span class="key-mark zero" aria-hidden="true"></span>Zero</li>{/if}
         {/if}
-        {#if hasPartials}
-          <li><span class="key-mark partial" aria-hidden="true"></span>Partial total</li>
-        {/if}
         {#if dailyHabits}
           <li><span class="key-mark checked" aria-hidden="true"></span>Checked</li>
           <li><span class="key-mark unchecked" aria-hidden="true"></span>Unchecked</li>
@@ -527,7 +514,6 @@
   .legend li { display: inline-flex; align-items: center; gap: 6px; font-size: .85rem; }
   .key-mark { display: inline-block; flex: none; background: #166557; }
   .key-mark.bar { width: 7px; height: 11px; }
-  .key-mark.partial { width: 9px; height: 14px; border: 1px solid #166557; background: transparent; }
   .key-mark.checked { width: 9px; height: 14px; background: #65528b; }
   .key-mark.unchecked { width: 9px; height: 6px; border: 1px solid #65528b; background: #f0ecf7; }
   .key-mark.zero, .key-mark.inactive { width: 9px; height: 2px; }

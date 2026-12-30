@@ -40,7 +40,7 @@ export type TrendRoute = {
   metrics: Metric[], habits: number[], focus?: string,
   smoothing: Smoothing, scale: 'original' | 'relative', baseline?: Range,
 }
-type Total = { value: number, complete: boolean }
+type Total = { value: number }
 export type Weight = { value: number, unit: 'kg' | 'lb' }
 export type TrendDay = {
   day: string, happiness: number | null, steps: Total | null, energy: Total | null,
@@ -254,26 +254,25 @@ export function habitMark(day: TrendDay, habit: Definition) {
   return day.checked.includes(habit.id) ? 'checked' : 'unchecked'
 }
 
-export function reading(day: TrendDay, metric: Metric): Total | null {
-  if (metric !== 'weight' && metric !== 'happiness') return day[metric] ?? null
-  const value = metric === 'weight' ? weightMean(day.weights) : day.happiness
-  return value === null ? null : { value, complete: true }
+export function reading(day: TrendDay, metric: Metric): number | null {
+  if (metric === 'weight') return weightMean(day.weights)
+  if (metric === 'happiness') return day.happiness
+  return day[metric]?.value ?? null
 }
 
-export type Coverage = { value: number | null, eligible: number, included: number, partial: number }
+export type Coverage = { value: number | null, eligible: number, included: number }
 
 export function metricCoverage(days: TrendDay[], metric: Metric): Coverage {
   let sum = 0
   let included = 0
-  let partial = 0
   for (const day of days) {
     const observation = reading(day, metric)
-    if (observation?.complete) {
+    if (observation !== null) {
       included++
-      sum += observation.value
-    } else if (observation) partial++
+      sum += observation
+    }
   }
-  return { value: included ? sum / included : null, eligible: days.length, included, partial }
+  return { value: included ? sum / included : null, eligible: days.length, included }
 }
 
 export function habitCoverage(days: TrendDay[], habit: Definition): Coverage {
@@ -284,5 +283,5 @@ export function habitCoverage(days: TrendDay[], habit: Definition): Coverage {
     eligible++
     if (day.checked.includes(habit.id)) included++
   }
-  return { value: eligible ? included / eligible * 100 : null, eligible, included, partial: 0 }
+  return { value: eligible ? included / eligible * 100 : null, eligible, included }
 }

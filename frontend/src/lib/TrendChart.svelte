@@ -5,8 +5,8 @@
   import { SVGRenderer } from 'echarts/renderers'
   import { axisDate, formatMetric, scaleBounds, type Aggregation, type habitMark, type Metric } from './trends.ts'
 
-  let { dates, values, partials, color, metric, marks, mode, crossYear, relative, active, axis, highlight, select }: {
-    dates: string[], values: (number | null)[], partials: (number | null)[], color: string,
+  let { dates, values, color, metric, marks, mode, crossYear, relative, active, axis, highlight, select }: {
+    dates: string[], values: (number | null)[], color: string,
     metric?: Metric, marks?: ReturnType<typeof habitMark>[], mode: Aggregation, crossYear: boolean, relative: boolean, active: number, axis: boolean,
     highlight: (index: number) => void, select: (index: number) => void,
   } = $props()
@@ -42,21 +42,15 @@
 
   $effect(() => {
     if (!chart) return
-    const bounds = marks ? { min: 0, max: 1 } : scaleBounds([...values, ...partials], metric, relative)
-    const columns = values.map((value, i) => {
+    const bounds = marks ? { min: 0, max: 1 } : scaleBounds(values, metric, relative)
+    const columns = marks?.map(mark => {
       // Habit heights encode states only. The numeric scale is hidden on these rows.
-      if (marks) {
-        if (marks[i] === 'inactive') return { value: 0, itemStyle: { color: '#778781' } }
-        if (marks[i] === 'unchecked') return {
-          value: .3, itemStyle: { color: '#f0ecf7', borderColor: color, borderWidth: 1 },
-        }
-        return 1
+      if (mark === 'inactive') return { value: 0, itemStyle: { color: '#778781' } }
+      if (mark === 'unchecked') return {
+        value: .3, itemStyle: { color: '#f0ecf7', borderColor: color, borderWidth: 1 },
       }
-      if (partials[i] != null) return {
-        value: partials[i], itemStyle: { color: '#fff', borderColor: color, borderWidth: 1 },
-      }
-      return value
-    })
+      return 1
+    }) ?? values
     chart.setOption({
       animation: false,
       grid: { top: 10, bottom: axis ? 26 : 10, left, right, outerBoundsMode: 'none' },

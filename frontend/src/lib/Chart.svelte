@@ -54,5 +54,5 @@
     <span>▮ Steps</span>
   </figcaption>
   <div class="chart" bind:this={host} aria-hidden="true"></div>
-  <small>Gaps and dashes mean no score or no complete step total. See daily values below.</small>
+  <small>Gaps and dashes mean no score or step total. See daily values below.</small>
 </figure>

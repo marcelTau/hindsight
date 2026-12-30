@@ -66,29 +66,30 @@ test('bookmarks preserve dates, selection and day inspection through Track', () 
   }
 })
 
-test('trend summaries keep zeros, gaps, partials and daily weighting distinct', () => {
+test('trend summaries include every reading and keep zeros, gaps and daily weighting distinct', () => {
   const empty = { happiness: null, steps: null, energy: null, protein: null, caffeine: null, weights: [], checked: [] }
   const days: TrendDay[] = [
-    { ...empty, day: '2024-01-31', steps: { value: 0, complete: true }, caffeine: { value: 0, complete: true } },
+    { ...empty, day: '2024-01-31', steps: { value: 0 }, caffeine: { value: 0 } },
     {
-      ...empty, day: '2024-02-01', steps: { value: 8, complete: false },
-      energy: { value: 500, complete: false },
-      protein: { value: 72.125, complete: true },
-      caffeine: { value: 95, complete: false },
+      ...empty, day: '2024-02-01', steps: { value: 8 },
+      energy: { value: 500 },
+      protein: { value: 72.125 },
+      caffeine: { value: 95 },
       weights: [{ value: 100, unit: 'lb' }, { value: 54.640763, unit: 'kg' }],
       checked: [42],
     },
-    { ...empty, day: '2024-02-02', weights: [{ value: 60, unit: 'kg' }], protein: { value: 75.875, complete: true } },
+    { ...empty, day: '2024-02-02', weights: [{ value: 60, unit: 'kg' }], protein: { value: 75.875 } },
     { ...empty, day: '2024-02-03' },
   ]
-  assert.deepEqual(metricCoverage(days, 'steps'), { value: 0, eligible: 4, included: 1, partial: 1 })
-  assert.deepEqual(metricCoverage(days, 'energy'), { value: null, eligible: 4, included: 0, partial: 1 })
-  assert.deepEqual(metricCoverage(days, 'protein'), { value: 74, eligible: 4, included: 2, partial: 0 })
-  assert.deepEqual(metricCoverage(days, 'caffeine'), { value: 0, eligible: 4, included: 1, partial: 1 })
-  assert.deepEqual(reading(days[1], 'steps'), { value: 8, complete: false })
-  assert.deepEqual(metricCoverage(days, 'weight'), { value: 55, eligible: 4, included: 2, partial: 0 })
+  assert.deepEqual(metricCoverage(days, 'steps'), { value: 4, eligible: 4, included: 2 })
+  assert.deepEqual(metricCoverage(days, 'energy'), { value: 500, eligible: 4, included: 1 })
+  assert.deepEqual(metricCoverage(days, 'protein'), { value: 74, eligible: 4, included: 2 })
+  assert.deepEqual(metricCoverage(days, 'caffeine'), { value: 47.5, eligible: 4, included: 2 })
+  assert.equal(reading(days[0], 'steps'), 0)
+  assert.equal(reading(days[3], 'steps'), null)
+  assert.deepEqual(metricCoverage(days, 'weight'), { value: 55, eligible: 4, included: 2 })
   const habit = { id: 42, name: 'Fold stars', start_day: '2024-02-01', end_day: '2024-02-02' }
-  assert.deepEqual(habitCoverage(days, habit), { value: 50, eligible: 2, included: 1, partial: 0 })
+  assert.deepEqual(habitCoverage(days, habit), { value: 50, eligible: 2, included: 1 })
   assert.equal(habitCoverage([days[0], days[3]], habit).value, null)
   const [january, february] = buckets(days, true)
   assert.deepEqual(january, { key: '2024-01', days: [days[0]] })
@@ -120,7 +121,7 @@ test('automatic chart aggregation follows the range and explicit overrides round
   assert.equal(invalid.baseline, undefined)
 })
 
-test('trailing averages stay within the range and retain sparse and partial gaps', () => {
+test('trailing averages stay within the range and retain missing values', () => {
   const window = trailingMean([0, null, 2, 4, 6, null, 8, 10, null, null, null, null, 12], 7)
   assert.deepEqual(window[0], { value: null, observations: 1, days: 1 })
   assert.deepEqual(window[4], { value: 3, observations: 4, days: 5 })
