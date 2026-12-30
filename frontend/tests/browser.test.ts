@@ -218,7 +218,7 @@ test('habit outcomes and journal drafts survive independent edits', async contex
   const box = (day: string) => grid.getByRole('checkbox', { name: new RegExp('2026-03-' + day + '$') })
   async function saved() {
     await page.locator('#note:enabled').waitFor()
-    await page.getByText(/Checks save automatically/).waitFor()
+    assert.equal(await page.getByText(/Checks save automatically/).count(), 0)
   }
   async function visit(day: string) {
     await page.goto(server.url + '/#track/2026-03-' + day)
@@ -509,6 +509,22 @@ test('measurements preserve journal drafts and support retrying, editing and cle
   const click = (name: string) => panel.getByRole('button', { name, exact: true }).click()
   const text = (name: string) => panel.getByText(name, { exact: true }).waitFor()
   await text('0 steps')
+  const appearance = page.getByRole('combobox', { name: 'Appearance' })
+  const scheme = (mode: string) => page.waitForFunction(expected =>
+    getComputedStyle(document.documentElement).colorScheme === expected, mode)
+  assert.equal(await appearance.inputValue(), 'system')
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await scheme('dark')
+  await appearance.selectOption('light')
+  await scheme('light')
+  await page.reload()
+  await text('0 steps')
+  assert.equal(await appearance.inputValue(), 'light')
+  await scheme('light')
+  await page.emulateMedia({ colorScheme: 'light' })
+  await appearance.selectOption('dark')
+  await scheme('dark')
+  assert.doesNotMatch(await panel.innerText(), /Edit daily steps above|manual/i)
   assert.equal(await panel.getByText('No total', { exact: true }).count(), 3)
   assert.equal(await panel.getByText('51 kg').count(), 2)
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 360)
@@ -552,6 +568,13 @@ test('measurements preserve journal drafts and support retrying, editing and cle
   await text('0 mg')
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 360)
   assert.equal(page.url(), server.url + '/#track/' + date)
+  await analytics(page)
+  await page.locator('figure svg text[fill="#aec2b9"]').first().waitFor()
+  await page.getByRole('link', { name: 'Trends' }).click()
+  await page.locator('.surface svg text[fill="#aec2b9"]').first().waitFor()
+  await appearance.selectOption('system')
+  await scheme('light')
+  await page.locator('.surface svg text[fill="#54645f"]').first().waitFor()
 })
 
 test('Trends loads one range, inspects dates and reloads edits with the same selections', async context => {

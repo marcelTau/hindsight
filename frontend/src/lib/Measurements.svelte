@@ -31,7 +31,7 @@
   const fields = { energy: 'Calories eaten (kcal)', protein: 'Protein (g)', caffeine: 'Caffeine (mg)' }
   const number = Intl.NumberFormat('en-GB')
   const format = (reading: Reading) => formatMetric(reading.value, reading.metric, number) + ' ' + reading.unit
-  const time = (item: Reading) => item.daily_average ? 'Daily average' : item.observed_at?.slice(11, 19) ?? 'Time unknown'
+  const time = (item: Reading) => item.observed_at?.slice(11, 19) ?? 'Time unknown'
   const stamp = (date: string) => new Date(date).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' })
 
   const metrics: Metric[] = ['steps', 'weight', 'energy', 'protein', 'caffeine']
@@ -106,7 +106,7 @@
 <section aria-label="Measurements" class="measurements">
   <div class="line">
     <h2>Measurements</h2>
-    <button class="link" disabled={busy || loading} onclick={load}>Refresh measurements</button>
+    <button class="link" disabled={busy || loading} onclick={load} aria-label="Refresh measurements">Refresh</button>
   </div>
   {#if error}<p role="alert">{error}</p>{/if}
   {#if !view && loading}<small>Loading measurements…</small>{/if}
@@ -118,37 +118,44 @@
             <h3>{labels[metric]}</h3>
             {#if metric === 'weight'}
               {#each view.weights as item (item.id)}
+                <span>{format(item)}</span>
                 <div class="reading">
-                  <span>{format(item)}</span>
-                  <small>{time(item)} · {item.source}</small>
                   {#if item.daily_average}
                     <button class="link" onclick={() => {
                       if (window.confirm('Clear this imported daily average?')) save({ action: 'clear', id: item.id })
-                    }}>Clear daily average</button>
+                    }} aria-label="Clear imported weight">Clear</button>
                   {:else}
-                    <button class="link" onclick={() => edit('weight', item)}>Edit weight at {time(item)}</button>
+                    <button class="link" aria-label={'Edit weight at ' + time(item)}
+                      onclick={() => edit('weight', item)}>Edit{view.weights.length > 1 ? ' · ' + time(item) : ''}</button>
+                  {/if}
+                  {#if item === view.weights.at(-1)}
+                    <button class="link" aria-label="Add weight" onclick={() => edit('weight')}>Add</button>
                   {/if}
                 </div>
               {:else}
                 <span>No weigh-ins</span>
+                <button class="link" aria-label="Add weight" onclick={() => edit('weight')}>Add</button>
               {/each}
-              <button class="link" onclick={() => edit('weight')}>
-                {view.weights.some(w => w.daily_average) ? 'Add individual weigh-in' : 'Add weight'}
-              </button>
             {:else}
               {#if total}
                 <span>{format(total)}</span>
-                <small>{total.source}</small>
               {:else}
                 <span>No total</span>
               {/if}
               {#if metric !== 'steps'}
-                <button class="link" onclick={() => edit(metric, total ?? undefined)}>
-                  {total ? 'Edit' : 'Add'} {labels[metric].toLowerCase()}
+                <button class="link" aria-label={(total ? 'Edit ' : 'Add ') + labels[metric].toLowerCase()}
+                  onclick={() => edit(metric, total ?? undefined)}>
+                  {total ? 'Edit' : 'Add'}
                 </button>
               {/if}
             {/if}
-            {#if last}<small>Last import {stamp(last)}</small>{/if}
+            {#if last}
+              <time datetime={last} title={'Last import ' + stamp(last)}>
+                Imported {new Date(last).toLocaleString('en-GB', {
+                  day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit',
+                })}
+              </time>
+            {/if}
           </div>
         {/each}
       </div>
@@ -185,11 +192,15 @@
 <style>
   .measurements { border-top: var(--rule); padding-top: 12px; overflow-wrap: anywhere; }
   .metrics { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 18px; }
-  .metric, .reading { display: grid; align-content: start; justify-items: start; gap: 3px; }
+  .metric { display: flex; flex-direction: column; align-items: start; gap: 3px; }
+  .reading { display: flex; flex-wrap: wrap; gap: 0 12px; }
   h3 { margin: 0; font-size: .95rem; color: var(--green); }
-  .metric > span, .reading span { font: 1.42rem/1.35 Georgia, serif; }
-  .link { text-align: left; padding-inline: 0; }
-  form { padding: 14px; background: #f3f5ef; border-radius: 10px; margin-top: 8px; }
+  .metric > span { font: 1.42rem/1.35 Georgia, serif; }
+  .link { text-align: left; padding-inline: 0; font-size: .85rem; font-weight: 500; text-decoration: none; }
+  .link:hover { text-decoration: underline; }
+  time { color: var(--muted); font-size: .8rem; line-height: 1.4; }
+  .metric > time { margin-top: auto; }
+  form { padding: 14px; background: var(--tint); border-radius: 10px; margin-top: 8px; }
   .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
   input[type=number] { width: 9rem; max-width: 100%; }
   label { min-width: 0; }

@@ -1,10 +1,12 @@
 <script lang="ts">
+  import { chartColors } from './appearance.svelte.ts'
   import { init, use, type EChartsType } from 'echarts/core'
   import { BarChart } from 'echarts/charts'
   import { GridComponent } from 'echarts/components'
   import { SVGRenderer } from 'echarts/renderers'
   import { axisDate, formatMetric, scaleBounds, type Aggregation, type habitMark, type Metric } from './trends.ts'
 
+  const palette = $derived(chartColors())
   let { dates, values, color, metric, marks, mode, crossYear, relative, active, axis, highlight, select }: {
     dates: string[], values: (number | null)[], color: string,
     metric?: Metric, marks?: ReturnType<typeof habitMark>[], mode: Aggregation, crossYear: boolean, relative: boolean, active: number, axis: boolean,
@@ -45,8 +47,8 @@
     const bounds = marks ? { min: 0, max: 1 } : scaleBounds(values, metric, relative)
     const columns = marks?.map(mark => {
       // Habit heights encode states only. The numeric scale is hidden on these rows.
-      if (mark === 'inactive') return { value: 0, itemStyle: { color: '#778781' } }
-      if (mark === 'unchecked') return { value: .3, itemStyle: { color: '#b46946' } }
+      if (mark === 'inactive') return { value: 0, itemStyle: { color: palette.inactive } }
+      if (mark === 'unchecked') return { value: .3, itemStyle: { color: palette.no } }
       return 1
     }) ?? values
     chart.setOption({
@@ -55,9 +57,9 @@
       xAxis: {
         type: 'category', data: dates, boundaryGap: true,
         axisTick: { show: false },
-        axisLine: { onZero: false, lineStyle: { color: '#dfe4da' } },
+        axisLine: { onZero: false, lineStyle: { color: palette.grid } },
         axisLabel: {
-          show: axis, hideOverlap: true, color: '#54645f',
+          show: axis, hideOverlap: true, color: palette.text,
           formatter: (key: string) => axisDate(key, mode === 'monthly', crossYear),
         },
       },
@@ -66,14 +68,14 @@
         ...bounds,
         show: !marks,
         axisLabel: {
-          color: '#54645f',
+          color: palette.text,
           formatter: (value: number) => {
             const fallback = Math.abs(value) >= 1000 ? compact : decimals
             const formatted = formatMetric(value, relative ? undefined : metric, fallback)
             return relative || !metric ? formatted + '%' : formatted
           },
         },
-        splitLine: { lineStyle: { color: '#e5e9e4' } },
+        splitLine: { lineStyle: { color: palette.grid } },
       },
       series: [{
         type: 'bar', data: columns, barWidth: '74%', barMaxWidth: 32, barMinWidth: .1,

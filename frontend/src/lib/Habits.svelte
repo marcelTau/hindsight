@@ -216,7 +216,7 @@
           {/each}
         </tbody>
       </table>
-      <small>{saving.length ? 'Saving…' : 'Checks save automatically. Select a date to open its entry.'}</small>
+      {#if saving.length}<small>Saving…</small>{/if}
     {/if}
   {:else if !error}
     <p>Loading habits…</p>
@@ -234,17 +234,17 @@
   .range span { text-align: center; font-weight: 600; }
   table { table-layout: fixed; margin: 12px 0 6px; }
   th, td { padding: 0; text-align: center; }
-  thead th { background: #f5f7f3; font-size: .82rem; color: #54645f; }
+  thead th { background: var(--paper); font-size: .82rem; color: var(--muted); }
   th:first-child { width: 30%; padding: 6px 12px; text-align: left; overflow-wrap: anywhere; }
   th small { display: block; font-weight: normal; }
   th a { display: block; padding: 7px 0; text-decoration: none; color: inherit; }
-  th a span { display: block; font-size: 1rem; color: #233832; }
-  th.selected { background: var(--green); color: white; }
-  .selected a span { color: white; }
-  td.selected { background: #e9f4ed; }
+  th a span { display: block; font-size: 1rem; color: var(--ink); }
+  th.selected { background: var(--green); color: var(--on-green); }
+  .selected a span { color: var(--on-green); }
+  td.selected { background: var(--selected); }
   td span { color: #92a19a; }
   td label { display: grid; place-items: center; min-height: 44px; cursor: pointer; }
-  td label:hover, th a:hover { background: #16564912; }
+  td label:hover, th:not(.selected) a:hover { background: var(--hover); }
   input[type=checkbox] {
     width: 21px; height: 21px; padding: 0; margin: 0;
     accent-color: var(--green); cursor: pointer;

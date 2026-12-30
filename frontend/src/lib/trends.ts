@@ -10,9 +10,9 @@ export const smoothingChoices = [
 ] as const
 
 const nutrients = {
-  energy: { name: 'Calories', unit: 'kcal', color: '#905264' },
-  protein: { name: 'Protein', unit: 'g', color: '#6c7026' },
-  caffeine: { name: 'Caffeine', unit: 'mg', color: '#774fab' },
+  energy: { name: 'Calories', unit: 'kcal' },
+  protein: { name: 'Protein', unit: 'g' },
+  caffeine: { name: 'Caffeine', unit: 'mg' },
 }
 
 export type Nutrition = keyof typeof nutrients
@@ -23,10 +23,10 @@ export function formatMetric(value: number, metric: Metric | undefined, fallback
 }
 
 export const metrics = {
-  happiness: { name: 'Happiness', unit: '/ 10', color: '#166557' },
-  steps: { name: 'Steps', unit: 'steps', color: '#905224' },
+  happiness: { name: 'Happiness', unit: '/ 10' },
+  steps: { name: 'Steps', unit: 'steps' },
   ...nutrients,
-  weight: { name: 'Weight', unit: 'kg', color: '#395e9b' },
+  weight: { name: 'Weight', unit: 'kg' },
 }
 
 export type Metric = keyof typeof metrics

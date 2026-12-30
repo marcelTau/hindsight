@@ -112,7 +112,7 @@ test('the latest isolated upload reaches Track, Weekly and Trends even after edi
         await page.getByText('Saved.', { exact: true }).waitFor()
         assert.equal((await (await fetch(journal + view)).json()).steps.value, 21)
         await see('21 steps')
-        await see('counter')
+        assert.equal(await panel.getByText('counter', { exact: true }).count(), 0)
         await click('Edit calories')
         await panel.getByLabel('Calories eaten (kcal)').fill('690')
         await click('Save measurement')
@@ -123,7 +123,7 @@ test('the latest isolated upload reaches Track, Weekly and Trends even after edi
         await see('33 steps')
         await see('800 kcal')
         await see('64 g')
-        await see('counter')
+        assert.equal(await panel.getByText('counter', { exact: true }).count(), 0)
         assert.equal(await note.inputValue(), 'Draft')
 
         const sameDayAverage = JSON.stringify({ data: { metrics: [{
@@ -132,7 +132,6 @@ test('the latest isolated upload reaches Track, Weekly and Trends even after edi
         assert.equal((await post(receiver + upload, sameDayAverage)).status, 204)
         await click('Refresh measurements')
         await see('62 kg')
-        await see('Daily average · summary')
         assert.equal(await panel.getByText('61.125 kg', { exact: true }).count(), 0)
         assert.equal(await panel.getByText('61.5 kg', { exact: true }).count(), 0)
         assert.equal((await post(receiver + upload, weights, scaleToken)).status, 204)
@@ -142,10 +141,11 @@ test('the latest isolated upload reaches Track, Weekly and Trends even after edi
         assert.equal(await panel.getByText('62 kg', { exact: true }).count(), 0)
 
         await page.goto(journal + '/#track/2030-04-02')
-        await see('Daily average · summary')
         await see('62.25 kg')
-        await see('Clear daily average')
-        await see('Add individual weigh-in')
+        assert.doesNotMatch(await panel.innerText(), /Daily average|summary|Edit daily steps above/i)
+        await panel.locator('time[title^="Last import"]').first().waitFor()
+        await panel.getByRole('button', { name: 'Clear imported weight' }).waitFor()
+        await panel.getByRole('button', { name: 'Add weight' }).waitFor()
         assert.equal(await panel.getByRole('button', { name: /Edit weight|Edit daily/ }).count(), 0)
 
         await page.goto(journal + '/#analytics/2030-04-01/34')
