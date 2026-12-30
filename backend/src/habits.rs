@@ -75,15 +75,26 @@ async fn period(db: &mut SqliteConnection, id: i64) -> Result<(String, Option<St
 
 async fn update(State(pool): State<SqlitePool>, Path(id): Path<String>, body: Body) -> Reply {
     let id = id.parse::<i64>().map_err(|_| invalid("id"))?;
-    let body = fields(body, &["name", "end_day"])?;
+    let body = fields(body, &["name", "start_day", "end_day"])?;
     let rename = body.get("name").map(name).transpose()?;
     let mut tx = pool.begin().await?;
-    let (start, archived) = period(&mut tx, id).await?;
+    let (original, archived) = period(&mut tx, id).await?;
+    let start = if let Some(value) = body.get("start_day") {
+        let day = value.as_str().ok_or_else(|| invalid("start_day"))?;
+        date(day, "start_day")?;
+        // Only extend the period. Moving it forward could hide existing checks.
+        if day > original.as_str() {
+            return Err(invalid("start_day"));
+        }
+        day
+    } else {
+        &original
+    };
     let mut end = None;
     if let Some(value) = body.get("end_day") {
         let day = value.as_str().ok_or_else(|| invalid("end_day"))?;
         date(day, "end_day")?;
-        if day < start.as_str() {
+        if day < start {
             return Err(invalid("end_day"));
         }
         let later: bool = sqlx::query_scalar(
@@ -103,10 +114,11 @@ async fn update(State(pool): State<SqlitePool>, Path(id): Path<String>, body: Bo
         end = Some(day);
     }
     let row = sqlx::query(
-        "UPDATE habits SET name=coalesce(?,name), end_day=coalesce(?,end_day)
+        "UPDATE habits SET name=coalesce(?,name), start_day=?, end_day=coalesce(?,end_day)
         WHERE id=? RETURNING *",
     )
     .bind(rename)
+    .bind(start)
     .bind(end)
     .bind(id)
     .fetch_one(&mut *tx)

@@ -251,6 +251,35 @@ async fn migrate_populated_journal_and_restore_archived_history() {
 }
 
 #[tokio::test]
+async fn extend_habit_across_weeks_without_losing_checks_or_changing_archive() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = router(open(&dir.path().join("test.sqlite")).await.unwrap());
+    create(&app, "Boat").await;
+    let sunday = "/api/v1/days/2026-03-22/habits/1";
+    send(&app, "PUT", &format!("{LIST}/1"), DONE, 200).await;
+    send(&app, "PUT", sunday, DONE, 422).await;
+    patch(&app, FIRST, json!({"end_day":"2026-03-24"})).await;
+    let saved = patch(&app, FIRST, json!({"start_day":"2026-03-22"})).await;
+    assert_eq!(saved["end_day"], "2026-03-24");
+    send(&app, "PUT", sunday, DONE, 200).await;
+    let range = "/api/v1/analytics?start=2026-03-21&end=2026-03-22";
+    let trends = get(&app, range).await;
+    assert_eq!(trends["habits"][0]["start_day"], "2026-03-22");
+    assert_eq!(trends["days"][1]["checked"], json!([1]));
+    for start in ["2026-03-23", "2026-02-29", ""] {
+        let body = json!({"name":"Changed","start_day":start});
+        send(&app, "PATCH", FIRST, &body.to_string(), 422).await;
+    }
+    for day in ["22", "23"] {
+        let list = get(&app, &LIST.replace("-23", &format!("-{day}"))).await;
+        let habit = &list["habits"][0];
+        assert_eq!(habit["name"], "Boat");
+        assert_eq!(habit["outcome"], "completed");
+        assert_eq!(habit["start_day"], "2026-03-22");
+    }
+}
+
+#[tokio::test]
 async fn validate_habits_and_distinguish_inactive_dates() {
     let dir = tempfile::tempdir().unwrap();
     let app = router(open(&dir.path().join("test.sqlite")).await.unwrap());
