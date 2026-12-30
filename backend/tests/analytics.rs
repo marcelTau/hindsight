@@ -106,21 +106,21 @@ async fn returns_only_current_values_and_active_checks_for_every_day() {
             (4, '2024-02-29', 'completed'),
             (5, '2024-03-02', 'completed');
 
-         INSERT INTO measurements(day, metric, amount, unit, source, observed_at, complete, state) VALUES
-            ('2024-02-27', 'steps', 300, 'steps', 'counter', NULL, 1, 'current'),
-            ('2024-02-28', 'steps', 125, 'steps', 'counter', NULL, 0, 'current'),
-            ('2024-02-29', 'steps', 0, 'steps', 'counter', NULL, 1, 'current'),
-            ('2024-02-29', 'steps', 80, 'steps', 'counter', NULL, 0, 'pending'),
-            ('2024-02-29', 'energy', 430125, 'kcal', 'log', NULL, 0, 'current'),
-            ('2024-02-29', 'energy', 700000, 'kcal', 'log', NULL, 1, 'retired'),
-            ('2024-02-29', 'weight', 67300, 'kg', 'scale', '2024-02-29T08:30:00+00:00', 1, 'current'),
-            ('2024-02-29', 'weight', 145250, 'lb', 'scale', '2024-02-29T09:00:00+02:00', 1, 'current'),
-            ('2024-02-29', 'weight', 66000, 'kg', 'scale', '2024-02-29T07:00:00+00:00', 1, 'current'),
-            ('2024-02-29', 'weight', 66900, 'kg', 'manual', NULL, 1, 'current'),
-            ('2024-02-29', 'weight', 66200, 'kg', 'scale', '2024-02-29T06:00:00+00:00', 1, 'pending'),
-            ('2024-02-29', 'weight', 66500, 'kg', 'scale', '2024-02-29T06:30:00+00:00', 1, 'retired'),
-            ('2024-03-01', 'steps', 410, 'steps', 'counter', NULL, 0, 'current'),
-            ('2024-03-01', 'energy', 600000, 'kcal', 'log', NULL, 1, 'current');",
+         INSERT INTO measurements(day, metric, amount, unit, source, observed_at, state) VALUES
+            ('2024-02-27', 'steps', 300, 'steps', 'counter', NULL, 'current'),
+            ('2024-02-28', 'steps', 125, 'steps', 'counter', NULL, 'current'),
+            ('2024-02-29', 'steps', 0, 'steps', 'counter', NULL, 'current'),
+            ('2024-02-29', 'steps', 80, 'steps', 'counter', NULL, 'retired'),
+            ('2024-02-29', 'energy', 430125, 'kcal', 'log', NULL, 'current'),
+            ('2024-02-29', 'energy', 700000, 'kcal', 'log', NULL, 'retired'),
+            ('2024-02-29', 'weight', 67300, 'kg', 'scale', '2024-02-29T08:30:00+00:00', 'current'),
+            ('2024-02-29', 'weight', 145250, 'lb', 'scale', '2024-02-29T09:00:00+02:00', 'current'),
+            ('2024-02-29', 'weight', 66000, 'kg', 'scale', '2024-02-29T07:00:00+00:00', 'current'),
+            ('2024-02-29', 'weight', 66900, 'kg', 'manual', NULL, 'current'),
+            ('2024-02-29', 'weight', 66200, 'kg', 'scale', '2024-02-29T06:00:00+00:00', 'retired'),
+            ('2024-02-29', 'weight', 66500, 'kg', 'scale', '2024-02-29T06:30:00+00:00', 'retired'),
+            ('2024-03-01', 'steps', 410, 'steps', 'counter', NULL, 'current'),
+            ('2024-03-01', 'energy', 600000, 'kcal', 'log', NULL, 'current');",
     )
     .execute(&pool)
     .await
@@ -135,7 +135,7 @@ async fn returns_only_current_values_and_active_checks_for_every_day() {
     request(
         &app,
         "/api/v1/days/2024-03-01/measurements",
-        Some(json!({"action":"set","metric":"energy","value":null,"complete":false})),
+        Some(json!({"action":"set","metric":"energy","value":null})),
         200,
     )
     .await;
@@ -158,10 +158,10 @@ async fn returns_only_current_values_and_active_checks_for_every_day() {
                 {"id":6,"name":"Practice scales","start_day":"2024-03-01","end_day":null}
             ],
             "days":[
-                {"day":"2024-02-28","happiness":null,"steps":{"value":125,"complete":false},
+                {"day":"2024-02-28","happiness":null,"steps":{"value":125},
                  "protein":null,"caffeine":null,"energy":null,"weights":[],"checked":[2]},
-                {"day":"2024-02-29","happiness":8,"steps":{"value":0,"complete":true},
-                 "protein":null,"caffeine":null,"energy":{"value":430.125,"complete":false},"weights":[
+                {"day":"2024-02-29","happiness":8,"steps":{"value":0},
+                 "protein":null,"caffeine":null,"energy":{"value":430.125},"weights":[
                      {"value":66.9,"unit":"kg"},{"value":145.25,"unit":"lb"},
                      {"value":66.0,"unit":"kg"},{"value":67.3,"unit":"kg"}
                  ],"checked":[3,4]},

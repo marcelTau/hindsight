@@ -446,7 +446,7 @@ test('optional answers, tags, drafts and archived history on Track', async conte
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 360)
 })
 
-test('measurements preserve journal drafts and handle partial totals, retries and conflicts', async context => {
+test('measurements preserve journal drafts and support retrying, editing and clearing readings', async context => {
   const home = await mkdtemp(join(tmpdir(), 'hindsight-'))
   context.after(() => rm(home, { recursive: true, force: true }))
   const server = await start(home)
@@ -462,7 +462,7 @@ test('measurements preserve journal drafts and handle partial totals, retries an
     assert.equal(response.status(), 200)
     return response.json()
   }
-  await seed({ action: 'set', metric: 'steps', value: 0, complete: false })
+  await seed({ action: 'set', metric: 'steps', value: 0 })
   for (const hour of ['07', '18']) {
     await seed({ action: 'set', metric: 'weight', value: 51, unit: 'kg', observed_at: date + 'T' + hour + ':15:00+02:00' })
   }
@@ -476,20 +476,18 @@ test('measurements preserve journal drafts and handle partial totals, retries an
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 360)
   const note = page.locator('#note')
   await note.fill('Unfinished')
-  await click('Confirm steps')
-  await text('manual · Complete')
   await click('Add calories')
   const field = panel.getByLabel('Calories eaten (kcal)')
   await field.fill('540.75')
-  await page.route(endpoint, route => route.fulfill({ status: 503 }), { times: 1 })
+  await page.route(endpoint, route => {
+    assert.deepEqual(route.request().postDataJSON(), { action: 'set', metric: 'energy', value: 540.75 })
+    return route.fulfill({ status: 503 })
+  }, { times: 1 })
   await click('Save measurement')
   await panel.getByRole('alert').waitFor()
   assert.equal(await field.inputValue(), '540.75')
   await click('Save measurement')
   await text('541 kcal')
-  await text('manual · Partial')
-  await click('Mark food log complete')
-  await panel.getByText('manual · Partial').waitFor({ state: 'hidden' })
   await click('Edit weight at 07:15:00')
   await panel.getByRole('spinbutton').fill('52')
   await click('Save measurement')
@@ -500,45 +498,15 @@ test('measurements preserve journal drafts and handle partial totals, retries an
   await page.getByText('Saved.', { exact: true }).waitFor()
   await page.reload()
   await text('541 kcal')
-  assert.equal(await panel.getByText('manual · Complete').count(), 2)
   assert.equal(await note.inputValue(), 'Unfinished')
-  // Only the adapter creates imported records. Supply a synthetic conflict
-  // at the browser boundary while exercising real journal operations above.
-  const snapshot = await (await page.request.get(endpoint)).json()
-  const proposed = { ...snapshot.energy, source: 'feed', value: 510, complete: false, id: 99 }
-  let accepted = false
-  await page.route(endpoint, async route => {
-    if (route.request().method() === 'PATCH') {
-      assert.deepEqual(route.request().postDataJSON(), { action: 'accept', id: 99, replace: snapshot.energy.id })
-      accepted = true
-    }
-    await route.fulfill({ json: {
-      ...snapshot, energy: accepted ? proposed : snapshot.energy,
-      pending: accepted ? [] : [proposed], last_import: { energy: date + 'T10:00:00Z' },
-    } })
-  })
-  await click('Refresh measurements')
-  await text('Review calories')
-  await click('Replace 541 kcal as partial')
-  await text('feed · Partial')
-  await page.reload()
-  await text('510 kcal')
-  assert.equal(await panel.getByText('Review calories').count(), 0)
-  await page.unroute(endpoint)
-  await click('Refresh measurements')
-  await text('541 kcal')
   await click('Add protein')
   await panel.getByLabel('Protein (g)', { exact: true }).fill('72.125')
-  await panel.getByLabel('Protein log is complete').check()
   await click('Save measurement')
   await text('72 g')
   await click('Add caffeine')
   await panel.getByLabel('Caffeine (mg)', { exact: true }).fill('0')
-  assert.equal(await panel.getByLabel('Caffeine log is complete').isChecked(), false)
   await click('Save measurement')
   await text('0 mg')
-  await click('Mark caffeine complete')
-  await panel.getByRole('button', { name: 'Mark caffeine complete' }).waitFor({ state: 'hidden' })
   await click('Edit protein')
   assert.equal(await panel.getByLabel('Protein (g)', { exact: true }).inputValue(), '72.125')
   await click('Clear reading')
@@ -563,10 +531,10 @@ test('Trends loads one range, inspects dates and reloads edits with the same sel
   const api = server.url + '/api/v1'
   const day = api + '/days/2024-02-29'
   assert.ok((await page.request.patch(day, { data: { happiness: 7, steps: 0 } })).ok())
-  const partial = await page.request.patch(api + '/days/2024-02-28/measurements', {
-    data: { action: 'set', metric: 'steps', value: 123, complete: false },
+  const recorded = await page.request.patch(api + '/days/2024-02-28/measurements', {
+    data: { action: 'set', metric: 'steps', value: 123 },
   })
-  assert.ok(partial.ok())
+  assert.ok(recorded.ok())
   const created = await page.request.post(api + '/habits', {
     data: { name: 'Fold stars', start_day: '2024-02-28' },
   })
@@ -600,9 +568,9 @@ test('Trends loads one range, inspects dates and reloads edits with the same sel
   const coverage = page.getByRole('table', { name: 'Chart coverage' })
   await coverage.waitFor({ state: 'hidden' })
   await page.locator('summary').filter({ hasText: 'Chart details and coverage' }).press('Enter')
-  await coverage.getByText('1 / 29 days · 1 partial · 27 missing', { exact: true }).waitFor()
+  await coverage.getByText('2 / 29 days · 27 missing', { exact: true }).waitFor()
   await page.getByLabel('Inspect date').selectOption('27')
-  await details.getByText('123 · Partial', { exact: true }).waitFor()
+  await details.getByText('123', { exact: true }).waitFor()
   await page.getByLabel('Inspect date').selectOption('28')
   await details.getByText('0', { exact: true }).waitFor()
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 360)
@@ -620,7 +588,7 @@ test('Trends loads one range, inspects dates and reloads edits with the same sel
     api + '/analytics?start=2024-01-01&end=2024-02-29',
   ])
   const monthSummary = details.getByRole('row').filter({ hasText: 'Month summary' })
-  assert.match(await monthSummary.locator('td').nth(1).innerText(), /^0\s+1 \/ 29 days · 1 partial/)
+  assert.match(await monthSummary.locator('td').nth(1).innerText(), /^61\.5\s+2 \/ 29 days · 27 missing/)
   assert.match(await monthSummary.locator('td').nth(2).innerText(), /^50%\s+1 \/ 2 active days checked · 27 inactive/)
   let respondSlow = () => {}
   const releaseSlow = new Promise<void>(resolve => respondSlow = resolve)

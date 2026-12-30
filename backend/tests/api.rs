@@ -103,7 +103,7 @@ async fn compare_edit_reopen_and_restore() {
 }
 
 #[tokio::test]
-async fn validate_before_writing_and_preserve_partial_readings() {
+async fn validate_before_writing_and_preserve_imported_readings() {
     let dir = tempfile::tempdir().unwrap();
     let pool = open(&dir.path().join("test.sqlite")).await.unwrap();
     let app = router(pool.clone());
@@ -130,7 +130,7 @@ async fn validate_before_writing_and_preserve_partial_readings() {
     .unwrap();
     let before = patch(&app, DAY, json!({"happiness":10})).await;
     assert_eq!(before["steps"]["total"], 123);
-    assert_eq!(get(&app, WEEK).await["days"][0]["steps"], Value::Null);
+    assert_eq!(get(&app, WEEK).await["days"][0]["steps"], 123);
     for (body, field) in [
         (
             json!({"happiness":11,"note":"changed","steps":5}),
@@ -157,7 +157,7 @@ async fn validate_before_writing_and_preserve_partial_readings() {
         let saved = patch(&app, DAY, json!({"steps":123})).await;
         assert_eq!(
             saved["steps"],
-            json!({"total":123,"source":"manual","unit":"steps","complete":true,"observed_at":null})
+            json!({"total":123,"source":"manual","unit":"steps","observed_at":null})
         );
     }
     assert_eq!(get(&app, WEEK).await["below"]["count"], 1);
@@ -195,7 +195,7 @@ async fn migrate_populated_journal_and_restore_archived_history() {
         .await
         .unwrap();
     sqlx::raw_sql("INSERT INTO days(day,note,happiness) VALUES('2026-03-23','Puzzle',4); INSERT INTO steps(day,total,source,complete) VALUES('2026-03-23',0,'manual',1)").execute(&old).await.unwrap();
-    let before = json!({"day":"2026-03-23","note":"Puzzle","happiness":4,"steps":{"total":0,"unit":"steps","source":"manual","complete":true,"observed_at":null},"tags":[],"reflections":[]});
+    let before = json!({"day":"2026-03-23","note":"Puzzle","happiness":4,"steps":{"total":0,"unit":"steps","source":"manual","observed_at":null},"tags":[],"reflections":[]});
     old.close().await;
 
     let pool = open(&file).await.unwrap();

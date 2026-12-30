@@ -25,7 +25,6 @@ struct Readings {
 #[derive(Serialize)]
 struct DailyTotal<T> {
     value: T,
-    complete: bool,
 }
 
 #[derive(Serialize)]
@@ -71,15 +70,9 @@ async fn read(State(pool): State<SqlitePool>, uri: Uri) -> Reply {
         readings.entry(day).or_default().happiness = Some(happiness);
     }
 
-    // Prefer actual weigh-ins over an imported average for the same day.
-    // A manual entry without a timestamp is still an individual reading.
     for row in sqlx::query(
-        "SELECT day, metric, amount, unit, complete FROM measurements AS m
+        "SELECT day, metric, amount, unit FROM measurements
          WHERE day BETWEEN ? AND ? AND state = 'current' AND amount IS NOT NULL
-           AND NOT (metric='weight' AND observed_at IS NULL AND source!='manual'
-             AND EXISTS (SELECT 1 FROM measurements AS w
-                WHERE w.day=m.day AND w.metric='weight' AND w.state='current'
-                  AND (w.observed_at IS NOT NULL OR w.source='manual')))
          ORDER BY day, unixepoch(observed_at), id",
     )
     .bind(&first)
@@ -90,12 +83,7 @@ async fn read(State(pool): State<SqlitePool>, uri: Uri) -> Reply {
         let day = readings.entry(row.try_get("day")?).or_default();
         let amount: i64 = row.try_get("amount")?;
         match row.try_get::<&str, _>("metric")? {
-            "steps" => {
-                day.steps = Some(DailyTotal {
-                    value: amount,
-                    complete: row.try_get("complete")?,
-                })
-            }
+            "steps" => day.steps = Some(DailyTotal { value: amount }),
             metric @ ("energy" | "protein" | "caffeine") => {
                 let slot = match metric {
                     "protein" => &mut day.protein,
@@ -104,7 +92,6 @@ async fn read(State(pool): State<SqlitePool>, uri: Uri) -> Reply {
                 };
                 *slot = Some(DailyTotal {
                     value: amount as f64 / 1000.0,
-                    complete: row.try_get("complete")?,
                 })
             }
             "weight" => day.weights.push(Weight {

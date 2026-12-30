@@ -46,7 +46,6 @@ export interface Day extends Omit<Row, 'steps'>, Omit<Writing, 'tag'> {
     total: number
     unit: 'steps'
     source: string
-    complete: boolean
     observed_at: string | null
   }
 }

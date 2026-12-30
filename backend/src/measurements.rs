@@ -101,7 +101,7 @@ pub async fn import(pool: &SqlitePool, samples: &[Sample<'_>]) -> Result<(), Imp
         };
         let repeated = sqlx::query(&format!(
             "UPDATE measurements SET received_at = ?
-             WHERE metric = ? AND source = ? AND unit = ? AND amount = ? AND {key}"
+             WHERE state='current' AND metric = ? AND source = ? AND unit = ? AND amount = ? AND {key}"
         ))
         .bind(&received)
         .bind(metric)
@@ -113,59 +113,19 @@ pub async fn import(pool: &SqlitePool, samples: &[Sample<'_>]) -> Result<(), Imp
         .await?
         .rows_affected();
         if repeated > 0 {
-            // A previous receiver may already have queued this running total.
-            if daily && !average {
-                advance_total(&mut tx, day, metric, source, amount).await?;
-            }
             continue;
         }
-
-        let conflict: bool = if average {
-            // A summary has a local day, never an invented weigh-in time.
-            // Only supersede an active summary from this feed. Keep manual
-            // edits, clears and individual readings protected across retries.
-            let prior: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM measurements WHERE day=? AND metric='weight')",
-            )
-            .bind(day)
-            .fetch_one(&mut *tx)
-            .await?;
-            let replaced = sqlx::query(
-                "UPDATE measurements SET state='retired'
-                 WHERE day=? AND metric='weight' AND state='current'
-                   AND source=? AND observed_at IS NULL AND received_at IS NOT NULL",
-            )
-            .bind(day)
-            .bind(source)
-            .execute(&mut *tx)
-            .await?
-            .rows_affected();
-            prior && replaced == 0
-        } else if daily {
-            sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM measurements
-                WHERE day = ? AND metric = ? AND state = 'current')",
-            )
-            .bind(day)
-            .bind(metric)
-            .fetch_one(&mut *tx)
-            .await?
+        // A daily average covers the entire day. Individual samples instead
+        // replace only the same instant and any superseded daily summary.
+        if daily {
+            retire_day(&mut tx, day, metric).await?;
         } else {
-            // A manual reading without a time could refer to any weigh-in that day.
-            sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM measurements
-                WHERE metric = 'weight' AND (unixepoch(observed_at) = unixepoch(?)
-                OR (day = ? AND observed_at IS NULL)))",
-            )
-            .bind(observed_at)
-            .bind(day)
-            .fetch_one(&mut *tx)
-            .await?
-        };
+            retire_weight_slot(&mut tx, day, Some(observed_at)).await?;
+        }
         sqlx::query(
             "INSERT INTO measurements
-            (day,metric,amount,unit,source,observed_at,received_at,complete,state)
-            VALUES(?,?,?,?,?,?,?,?,?)",
+            (day,metric,amount,unit,source,observed_at,received_at,state)
+            VALUES(?,?,?,?,?,?,?,'current')",
         )
         .bind(day)
         .bind(metric)
@@ -174,63 +134,28 @@ pub async fn import(pool: &SqlitePool, samples: &[Sample<'_>]) -> Result<(), Imp
         .bind(source)
         .bind((!average).then_some(observed_at))
         .bind(&received)
-        .bind(metric == "weight")
-        .bind(if conflict { "pending" } else { "current" })
         .execute(&mut *tx)
         .await?;
-        if conflict && daily && !average {
-            advance_total(&mut tx, day, metric, source, amount).await?;
-        }
     }
     tx.commit().await?;
     Ok(())
 }
 
-// A running count can advance without treating receipt time as export time.
-// Only consider the submitted candidate. Never resurrect a retired reading.
-async fn advance_total(
+pub(super) async fn retire_weight_slot(
     db: &mut SqliteConnection,
     day: &str,
-    metric: &str,
-    source: &str,
-    amount: i64,
+    time: Option<&str>,
 ) -> Result<(), sqlx::Error> {
-    let pair: Option<(i64, i64, i64)> = sqlx::query_as(
-        "SELECT c.id, c.amount, p.id FROM measurements c
-         JOIN measurements p USING(day, metric, source)
-         WHERE c.day=? AND c.metric=? AND c.source=?
-           AND c.state='current' AND c.complete=0 AND c.received_at IS NOT NULL
-           AND p.state='pending' AND p.id>c.id AND p.amount=? AND p.amount>c.amount",
-    )
-    .bind(day)
-    .bind(metric)
-    .bind(source)
-    .bind(amount)
-    .fetch_optional(&mut *db)
-    .await?;
-    let Some((current, previous, candidate)) = pair else {
-        return Ok(());
-    };
-    // Retain snapshots for replay detection, including superseded increases
-    // queued by older receivers. Keep downward corrections available for review.
     sqlx::query(
         "UPDATE measurements SET state='retired'
-         WHERE id=? OR (day=? AND metric=? AND source=? AND state='pending'
-           AND id>? AND amount>? AND amount<?)",
+        WHERE metric='weight' AND state='current' AND
+         ((day=? AND observed_at IS NULL AND source!='manual')
+          OR unixepoch(observed_at)=unixepoch(?))",
     )
-    .bind(current)
     .bind(day)
-    .bind(metric)
-    .bind(source)
-    .bind(current)
-    .bind(previous)
-    .bind(amount)
-    .execute(&mut *db)
+    .bind(time)
+    .execute(db)
     .await?;
-    sqlx::query("UPDATE measurements SET state='current' WHERE id=?")
-        .bind(candidate)
-        .execute(db)
-        .await?;
     Ok(())
 }
 
@@ -244,30 +169,45 @@ pub(super) fn total_unit(metric: &str) -> Option<&'static str> {
     }
 }
 
-pub(super) async fn manual_total(
-    db: &mut SqliteConnection,
-    day: &str,
-    metric: &str,
-    amount: Option<i64>,
-    complete: bool,
-) -> Result<(), sqlx::Error> {
+async fn retire_day(db: &mut SqliteConnection, day: &str, metric: &str) -> Result<(), sqlx::Error> {
     sqlx::query(
         "UPDATE measurements SET state = 'retired'
         WHERE day = ? AND metric = ? AND state = 'current'",
     )
     .bind(day)
     .bind(metric)
-    .execute(&mut *db)
+    .execute(db)
     .await?;
+    Ok(())
+}
+
+pub(super) async fn manual_total(
+    db: &mut SqliteConnection,
+    day: &str,
+    metric: &str,
+    amount: Option<i64>,
+) -> Result<(), sqlx::Error> {
+    let unchanged: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM measurements
+         WHERE day=? AND metric=? AND state='current' AND source='manual' AND amount IS ?)",
+    )
+    .bind(day)
+    .bind(metric)
+    .bind(amount)
+    .fetch_one(&mut *db)
+    .await?;
+    if unchanged {
+        return Ok(());
+    }
+    retire_day(db, day, metric).await?;
     sqlx::query(
-        "INSERT INTO measurements(day,metric,amount,unit,source,complete,state)
-        VALUES(?,?,?,?,'manual',?,'current')",
+        "INSERT INTO measurements(day,metric,amount,unit,source,state)
+        VALUES(?,?,?,?,'manual','current')",
     )
     .bind(day)
     .bind(metric)
     .bind(amount)
     .bind(total_unit(metric))
-    .bind(complete && amount.is_some())
     .execute(db)
     .await?;
     Ok(())

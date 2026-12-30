@@ -156,6 +156,7 @@ fn decode(bytes: &[u8], profile: &Profile) -> Result<Export, Status> {
         let points = group["data"].as_array().ok_or(INVALID)?;
         count += points.len();
         if count > 512 {
+            eprintln!("Health import rejected: over 512 points. Check daily grouping.");
             return Err(Status::PAYLOAD_TOO_LARGE);
         }
         let name = group["name"].as_str().ok_or(INVALID)?;
@@ -365,9 +366,12 @@ async fn receive_upload(
     {
         return Err(Status::UNSUPPORTED_MEDIA_TYPE);
     }
-    let bytes = to_bytes(req.into_body(), LIMIT)
-        .await
-        .map_err(|_| Status::PAYLOAD_TOO_LARGE)?;
+    let bytes = to_bytes(req.into_body(), LIMIT).await.map_err(|_| {
+        eprintln!(
+            "Health import rejected while reading body (256 KiB limit). Check daily grouping."
+        );
+        Status::PAYLOAD_TOO_LARGE
+    })?;
     let result = match decode(&bytes, profile) {
         Ok(export) => store(pool, profile, export).await,
         Err(status) => Err(status),

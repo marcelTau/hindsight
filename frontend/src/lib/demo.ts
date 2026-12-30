@@ -3,7 +3,7 @@ import { maxSteps, shift, type Day, type Group, type Journal, type Row } from '.
 const start = '2026-03-23'
 
 function manual(total: number): Day['steps'] {
-  return { total, unit: 'steps', source: 'manual', complete: true, observed_at: null }
+  return { total, unit: 'steps', source: 'manual', observed_at: null }
 }
 
 function integer(value: number, min: number, max: number) {
@@ -64,7 +64,7 @@ export function demo(): Journal {
       integer(threshold, 0, maxSteps)
       const days: Row[] = Array.from({ length: 7 }, (_, index) => {
         const { day, steps, happiness } = get(shift(start, index))
-        return { day, happiness, steps: steps?.complete ? steps.total : null }
+        return { day, happiness, steps: steps?.total ?? null }
       })
       const eligible = days.filter(row => row.steps !== null && row.happiness !== null)
       const dates = days.filter(row => !eligible.includes(row)).map(row => row.day)
