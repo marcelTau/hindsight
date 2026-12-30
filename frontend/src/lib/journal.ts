@@ -85,11 +85,10 @@ export function label(day: string, style: Intl.DateTimeFormatOptions) {
   return new Date(day + 'T00:00:00Z').toLocaleDateString('en-GB', { ...style, timeZone: 'UTC' })
 }
 
-export function changes(day: Day, note: string, rating: string, steps: string) {
+export function changes(day: Day, note: string, rating: string) {
   const edit: Edit = {}
   if (note !== (day.note ?? '')) edit.note = note.trim() || null
   if (rating !== String(day.happiness ?? '')) edit.happiness = rating ? Number(rating) : null
-  if (steps !== String(day.steps?.total ?? '')) edit.steps = steps ? Number(steps) : null
   return edit
 }
 

@@ -4,7 +4,7 @@ Hindsight is a single-user journal for Linux. Record a note, a happiness score f
 
 **Track** opens on today’s local date. Choose a date to revisit a day. Drafts stay in this tab while you switch days or pages. Choose **Save entry** and wait for **Saved.** before refreshing or closing the tab. If a save fails, keep the page open and retry with the server running.
 
-**Measurements** shows steps, weight, calories (kcal), protein (g) and caffeine (mg) on Track. Choose any of them in Analytics → Trends. Use the daily steps field and **Save entry** to correct steps. Use the Add button to record a measurement separately from the journal draft.
+**Measurements** shows steps, weight, calories (kcal), protein (g) and caffeine (mg) on Track. Choose any of them in Analytics → Trends. Steps are read-only on Track. Saving an entry leaves imported totals unchanged. Use Add to record other measurements separately from the journal draft.
 
 The last valid edit or upload wins for each daily measurement. This includes decreases, zero, and a phone upload after a manual change or clear. A delayed upload can replace a newer observation because arrival order decides. Missing measurements leave existing values alone. Refresh measurements to see changes. Analytics uses every recorded value immediately, including today's running totals.
 

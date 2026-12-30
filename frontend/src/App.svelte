@@ -44,7 +44,7 @@
   let selected = $state(today)
   let writing = $state<Writing>({ tags: [], reflections: [], tag: '' })
   let question = $state({ id: 0, wording: '' })
-  const drafts = new Map<string, { entry: Day, note: string, rating: string, steps: string, writing: Writing }>()
+  const drafts = new Map<string, { entry: Day, note: string, rating: string, writing: Writing }>()
   const habitDrafts = new Map<string, { id?: number, name: string }>()
   let otherDrafts = $state(0)
   let pending = false
@@ -55,13 +55,12 @@
   let busy = $state(false)
   let note = $state('')
   let rating = $state('')
-  let steps = $state('')
   let message = $state('')
   let error = $state('')
   let title = $state<HTMLHeadingElement>()
 
   const edit = $derived(entry ? {
-    ...changes(entry, note, rating, steps),
+    ...changes(entry, note, rating),
     ...writingChanges(entry, writing),
   } : {})
   const dirty = $derived(Object.keys(edit).length > 0)
@@ -82,7 +81,6 @@
     writing = { tags: [...day.tags], reflections: day.reflections.map(item => ({ ...item })), tag: '' }
     note = day.note ?? ''
     rating = String(day.happiness ?? '')
-    steps = String(day.steps?.total ?? '')
   }
 
   const reviewLink = (day: string, value: number, id = habit) =>
@@ -104,7 +102,7 @@
     pending = false
     busy = true
     if (entry && (dirty || writing.tag || writing.reflections.some(item => !item.answer.trim()))) {
-      drafts.set(entry.day, { entry, note, rating, steps, writing })
+      drafts.set(entry.day, { entry, note, rating, writing })
     }
     entry = undefined
     otherDrafts = drafts.size
@@ -150,7 +148,7 @@
         if (selected < start || selected > shift(start, 6)) start = weekStart(selected)
         const draft = drafts.get(selected)
         if (draft) {
-          ;({ entry, note, rating, steps, writing } = draft)
+          ;({ entry, note, rating, writing } = draft)
           drafts.delete(selected)
           otherDrafts = drafts.size
         } else {
@@ -181,11 +179,6 @@
 
   async function save() {
     if (!entry || !dirty || busy) return
-    // JSON would encode an overflowing number as a request to clear the total.
-    if (Number(steps) > maxSteps) {
-      message = 'Could not save. Maximum daily steps is ' + number(maxSteps) + '.'
-      return
-    }
     busy = true
     message = ''
     try {
@@ -347,35 +340,19 @@
                 {/key}
               </div>
               <div class="entry-controls">
-                <div class="fields">
-                  <div>
-                    <label for="rating">Happiness <small>1 to 10</small></label>
-                    <select id="rating" bind:value={rating}>
-                      <option value="">No score</option>
-                      {#each Array.from({ length: 10 }, (_, i) => String(i + 1)) as score}
-                        <option value={score}>{score}</option>
-                      {/each}
-                    </select>
-                  </div>
-                  <div>
-                    <label for="steps">Daily steps</label>
-                    <input id="steps" inputmode="numeric" pattern="[0-9]+" title="Use a whole number"
-                      placeholder="No total" bind:value={steps}/>
-                  </div>
-                </div>
-                <small>Leave any field blank. A recorded zero counts.</small>
+                <label for="rating">Happiness <small>1 to 10</small></label>
+                <select id="rating" bind:value={rating}>
+                  <option value="">No score</option>
+                  {#each Array.from({ length: 10 }, (_, i) => String(i + 1)) as score}
+                    <option value={score}>{score}</option>
+                  {/each}
+                </select>
                 <button class="save" disabled={!dirty}>Save entry</button>
               </div>
             </fieldset>
           </form>
           {#key entry.day}
-            <Measurements {entry} {busy} stepDraft={steps !== String(entry.steps?.total ?? '')}
-              begin={() => marking = busy = true} {finish} syncSteps={next => {
-                if (entry) {
-                  entry.steps = next
-                  steps = String(next?.total ?? '')
-                }
-              }}/>
+            <Measurements {entry} {busy} begin={() => marking = busy = true} {finish}/>
           {/key}
         </div>
       {/if}
