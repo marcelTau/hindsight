@@ -16,7 +16,7 @@ pub(super) fn routes() -> Router<SqlitePool> {
 }
 
 async fn view(db: &mut SqliteConnection, day: &str) -> Reply {
-    let mut result = json!({"day":day,"steps":null,"energy":null,"protein":null,"caffeine":null,"weights":[],"pending":[],"last_import":{}});
+    let mut result = json!({"day":day,"steps":null,"energy":null,"protein":null,"caffeine":null,"weights":[],"last_import":{}});
     for row in sqlx::query(
         "SELECT metric, max(received_at) AS latest FROM measurements
         WHERE day = ? AND received_at IS NOT NULL GROUP BY metric",
@@ -29,7 +29,7 @@ async fn view(db: &mut SqliteConnection, day: &str) -> Reply {
     }
     let rows = sqlx::query(
         "SELECT * FROM measurements WHERE day = ?
-        AND state != 'retired' AND amount IS NOT NULL ORDER BY unixepoch(observed_at), id",
+        AND state = 'current' AND amount IS NOT NULL ORDER BY unixepoch(observed_at), id",
     )
     .bind(day)
     .fetch_all(db)
@@ -44,13 +44,11 @@ async fn view(db: &mut SqliteConnection, day: &str) -> Reply {
         };
         let mut reading = json!({"id":row.get::<i64,_>("id"),"metric":metric,"value":value,
             "unit":row.get::<&str,_>("unit"),"source":row.get::<&str,_>("source"),
-            "observed_at":row.get::<Option<String>,_>("observed_at"),"complete":row.get::<bool,_>("complete")});
+            "observed_at":row.get::<Option<String>,_>("observed_at")});
         if metric == "weight" && reading["observed_at"].is_null() && reading["source"] != "manual" {
             reading["daily_average"] = json!(true);
         }
-        if row.get::<&str, _>("state") == "pending" {
-            result["pending"].as_array_mut().unwrap().push(reading);
-        } else if metric == "weight" {
+        if metric == "weight" {
             result["weights"].as_array_mut().unwrap().push(reading);
         } else {
             result[metric] = reading;
@@ -91,66 +89,6 @@ async fn retire_weight(db: &mut SqliteConnection, day: &str, id: i64) -> Result<
     Ok(())
 }
 
-async fn accept(
-    db: &mut SqliteConnection,
-    day: &str,
-    candidate: i64,
-    replace: &Value,
-) -> Result<(), Error> {
-    let metric: String = sqlx::query_scalar(
-        "SELECT metric FROM measurements
-        WHERE day=? AND id=? AND state='pending'",
-    )
-    .bind(day)
-    .bind(candidate)
-    .fetch_optional(&mut *db)
-    .await?
-    .ok_or_else(conflict)?;
-    if metric == "weight" {
-        if !replace.is_null() {
-            retire_weight(db, day, id(replace)?).await?;
-        }
-        // An aggregate cannot be accepted as a second daily average.
-        let duplicate: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM measurements p JOIN measurements c USING(day, metric)
-             WHERE p.id=? AND p.observed_at IS NULL AND c.observed_at IS NULL
-             AND c.source!='manual' AND c.state='current')",
-        )
-        .bind(candidate)
-        .fetch_one(&mut *db)
-        .await?;
-        if duplicate {
-            return Err(conflict());
-        }
-    } else {
-        // Require the id the user actually saw. A cleared total has no visible id.
-        let current: Option<i64> = sqlx::query_scalar(
-            "SELECT id FROM measurements
-            WHERE day=? AND metric=? AND state='current' AND amount IS NOT NULL",
-        )
-        .bind(day)
-        .bind(&metric)
-        .fetch_optional(&mut *db)
-        .await?;
-        if *replace != json!(current) {
-            return Err(conflict());
-        }
-        sqlx::query(
-            "UPDATE measurements SET state='retired'
-            WHERE day=? AND metric=? AND state='current'",
-        )
-        .bind(day)
-        .bind(metric)
-        .execute(&mut *db)
-        .await?;
-    }
-    sqlx::query("UPDATE measurements SET state='current' WHERE id=?")
-        .bind(candidate)
-        .execute(db)
-        .await?;
-    Ok(())
-}
-
 async fn set(db: &mut SqliteConnection, day: &str, body: &Value) -> Result<(), Error> {
     let metric = body["metric"].as_str().ok_or_else(|| invalid("metric"))?;
     let number = || body["value"].as_f64().ok_or_else(|| invalid("value"));
@@ -159,7 +97,7 @@ async fn set(db: &mut SqliteConnection, day: &str, body: &Value) -> Result<(), E
         let amount = amount(metric, unit, number()?).ok_or_else(|| invalid("value"))?;
         let time = match &body["observed_at"] {
             Value::Null => None,
-            Value::String(t) if local_day(t, false) == Some(day) => Some(t),
+            Value::String(t) if local_day(t, false) == Some(day) => Some(t.as_str()),
             _ => return Err(invalid("observed_at")),
         };
         if let Some(target) = body.get("id") {
@@ -179,9 +117,10 @@ async fn set(db: &mut SqliteConnection, day: &str, body: &Value) -> Result<(), E
             }
             retire_weight(db, day, target).await?;
         }
+        super::measurements::retire_weight_slot(db, day, time).await?;
         sqlx::query(
-            "INSERT INTO measurements(day,metric,amount,unit,source,observed_at,complete,state)
-            VALUES(?,'weight',?,?,'manual',?,1,'current')",
+            "INSERT INTO measurements(day,metric,amount,unit,source,observed_at,state)
+            VALUES(?,'weight',?,?,'manual',?,'current')",
         )
         .bind(day)
         .bind(amount)
@@ -191,15 +130,12 @@ async fn set(db: &mut SqliteConnection, day: &str, body: &Value) -> Result<(), E
         .await?;
     } else {
         let unit = total_unit(metric).ok_or_else(|| invalid("metric"))?;
-        let complete = body["complete"]
-            .as_bool()
-            .ok_or_else(|| invalid("complete"))?;
-        let amount = if body["value"].is_null() && !complete {
+        let amount = if body["value"].is_null() {
             None
         } else {
             Some(amount(metric, unit, number()?).ok_or_else(|| invalid("value"))?)
         };
-        manual_total(db, day, metric, amount, complete).await?;
+        manual_total(db, day, metric, amount).await?;
     }
     Ok(())
 }
@@ -214,10 +150,9 @@ async fn edit(
         body.map_err(|_| Error(StatusCode::BAD_REQUEST, "body".into(), "invalid_request"))?;
     let action = body["action"].as_str().ok_or_else(|| invalid("action"))?;
     let keys: &[&str] = match action {
-        "confirm" | "dismiss" | "clear" => &["id"],
-        "accept" => &["id", "replace"],
+        "clear" => &["id"],
         "set" if body["metric"] == "weight" => &["metric", "value", "unit", "observed_at"],
-        "set" => &["metric", "value", "complete"],
+        "set" => &["metric", "value"],
         _ => return Err(invalid("action")),
     };
     let optional_id = action == "set" && body["metric"] == "weight" && body.get("id").is_some();
@@ -231,23 +166,7 @@ async fn edit(
     match action {
         "set" => set(&mut tx, &day, &body).await?,
         "clear" => retire_weight(&mut tx, &day, id(&body["id"])?).await?,
-        "accept" => accept(&mut tx, &day, id(&body["id"])?, &body["replace"]).await?,
-        _ => {
-            let query = if action == "confirm" {
-                "UPDATE measurements SET complete=1 WHERE day=? AND id=? AND state='current'
-                 AND metric!='weight' AND amount IS NOT NULL"
-            } else {
-                "UPDATE measurements SET state='retired' WHERE day=? AND id=? AND state='pending'"
-            };
-            let changed = sqlx::query(query)
-                .bind(&day)
-                .bind(id(&body["id"])?)
-                .execute(&mut *tx)
-                .await?;
-            if changed.rows_affected() != 1 {
-                return Err(conflict());
-            }
-        }
+        _ => unreachable!(),
     }
     let result = view(&mut tx, &day).await?;
     tx.commit().await?;

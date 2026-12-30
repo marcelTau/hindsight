@@ -1,12 +1,12 @@
 # Hindsight
 
-Hindsight is a single-user journal for Linux. Record a note, a happiness score from 1 to 10 or a daily step total. The weekly review compares average scores above and below a step threshold. A total equal to the threshold goes into the higher group. A recorded zero counts. Days missing a score or a complete total appear under **Excluded**.
+Hindsight is a single-user journal for Linux. Record a note, a happiness score from 1 to 10 or a daily step total. The weekly review compares average scores above and below a step threshold. A total equal to the threshold goes into the higher group. A recorded zero counts. Days missing a score or a step total appear under **Excluded**.
 
 **Track** opens on today’s local date. Choose a date to revisit a day. Drafts stay in this tab while you switch days or pages. Choose **Save entry** and wait for **Saved.** before refreshing or closing the tab. If a save fails, keep the page open and retry with the server running.
 
-**Measurements** shows steps, weight, calories (kcal), protein (g) and caffeine (mg) on Track. Choose any of them in Analytics → Trends. Use the daily steps field and **Save entry** to correct steps. Confirm a partial total in Measurements to keep its source. Use the Add button for a measurement to record it separately from the journal draft. Check **Food log is complete** only when the total covers the full day. For conflicting readings, review the source and time before replacing a value or keeping a separate weigh-in. Automatic phone delivery is not enabled.
+**Measurements** shows steps, weight, calories (kcal), protein (g) and caffeine (mg) on Track. Choose any of them in Analytics → Trends. Use the daily steps field and **Save entry** to correct steps. Use the Add button to record a measurement separately from the journal draft.
 
-Today's imported steps and nutrition totals update automatically when the same feed sends a higher running total. Refresh measurements to see the change. If an earlier version queued the increase, send the latest total again. The day stays partial and out of completed-day averages. You can confirm it on a later day. New decreases, different feeds and changes to manual or completed totals still need review.
+The last valid edit or upload wins for each daily measurement. This includes decreases, zero, and a phone upload after a manual change or clear. A delayed upload can replace a newer observation because arrival order decides. Missing measurements leave existing values alone. Refresh measurements to see changes. Analytics uses every recorded value immediately, including today's running totals.
 
 **Tags** are reusable across dates. Type a tag or choose a suggestion and press **Add tag**. **Save entry** also includes the tag still in the field. Removing a tag from one day keeps it available for reuse.
 
@@ -18,7 +18,7 @@ Today's imported steps and nutrition totals update automatically when the same f
 
 **Weekly** in Analytics shows the selected week. Choose Steps or a habit under **Compare by** and press **Apply**. For a habit, compare average happiness on checked and unchecked days. An empty box and an older skip both count as unchecked. Days without a score are excluded. Dates outside the active period appear separately. Archived habits stay available. Select a weekday to edit its entry. After saving, use **Analytics** or browser Back to see updated averages for the same comparison. Bookmark either page to reopen a date or a week and comparison. The URL omits entry contents.
 
-**Trends** in Analytics opens on the current month through today. Choose a calendar range or enter inclusive custom dates, then turn on the measurements and habits you want to line up. Select a date on a chart or use the inspector. Automatic smoothing uses monthly averages for Year and adjusts to the length of other ranges. Choose Raw for daily values or a trailing 7-, 14- or 30-day average. Bars show the chosen daily value or average. A short baseline mark represents zero. An outline on a measurement shows a partial total. Daily habits use tall bars for checked days, short outlines for unchecked days and dashes for inactive days. Moving and monthly habit averages show the percentage of active days checked. Use **Chart details and coverage** below the daily observations to see sample counts, exclusions, moving windows and baseline averages. Partial step and food totals stay visible in the daily details and are excluded from averages. Weight averages give each day with a weigh-in equal weight.
+**Trends** in Analytics opens on the current month through today. Choose a calendar range or enter inclusive custom dates, then turn on the measurements and habits you want to line up. Select a date on a chart or use the inspector. Automatic smoothing uses monthly averages for Year and adjusts to the length of other ranges. Choose Raw for daily values or a trailing 7-, 14- or 30-day average. Bars show the chosen daily value or average. A short baseline mark represents zero. Daily habits use tall bars for checked days, short outlines for unchecked days and dashes for inactive days. Moving and monthly habit averages show the percentage of active days checked. Use **Chart details and coverage** below the daily observations to see sample counts, exclusions, moving windows and baseline averages. Weight averages give each day with a weigh-in equal weight.
 
 Choose **Percent change** and apply inclusive baseline dates to compare each chart against its own average for that period. Bars above and below zero show increases and decreases. This view makes small changes in weight easier to see. Daily habit marks remain categorical. The daily details keep their original units. Open a date to edit it in Track, then use **Analytics** or browser Back to reload the range and chart settings.
 
@@ -38,7 +38,7 @@ Only the container uses `--container` to accept connections on its bridge interf
 
 ### Back up and restore Compose data
 
-Back up before upgrading. The first launch with nutrition support migrates the journal to schema version 6 in one transaction. Older versions require a pre-upgrade backup.
+Back up before upgrading. The first launch migrates the journal to schema version 7 in one transaction. For each daily total the most recently inserted current or pending reading becomes active. Retired rows remain historical. Reload open browser tabs after upgrading. Older versions require a pre-upgrade backup.
 
 Stop writes and copy the entire journal directory to private storage outside Git. Keep the backup path printed below.
 
@@ -119,11 +119,13 @@ For a native test, set `HINDSIGHT_IMPORT_CONFIG` to an absolute path outside the
 * To use one automation, add `"daily_weight": {"name":"Scale","alias":"summary"}` to the daily profile, replacing the example source. Enable daily summaries. Send one weight average per day at local midnight in kg or lb. Track labels it **Daily average** without inventing a weigh-in time. A new value from the same feed replaces its earlier average. Replays of previously seen values do not undo changes. To correct a summary, clear it or add an individual weigh-in. Analytics prefers individual readings when both are present.
 * Send JSON v2 health metrics to `POST /imports/v1/health` using an Authorization bearer header. Use daily midnight totals for step count in counts and dietary energy in kcal or kJ. Send individual weight readings in kg or lb with summarization off. The weight profile accepts either `weight_body_mass` or `weight` as the metric name. Use one per upload. Both names share the same duplicate checks. See the invented request examples in [the receiver tests](backend/tests/imports.rs).
 
+For scheduled daily summaries, choose the Default range to include yesterday and today. Reselect Day grouping after changing the range. No custom range header is needed.
+
 Requests are limited to 256 KiB and 512 points, including skipped groups. The receiver skips unknown metrics and metrics disabled for the upload profile. Check `docker compose logs journal` for skipped names. Logs omit readings and sources and redact unusual labels. Keep these logs private.
 
 For local troubleshooting only, mount a private tmpfs at `/diagnostics` (mode 0700, UID and GID 10001) and set `HINDSIGHT_DEBUG_UPLOAD=1` inside the receiver container. Read the latest completed upload with `docker compose exec journal cat /diagnostics/latest.json`. This formatted JSON contains sensitive readings and source names, the completion time and HTTP status. It includes skipped groups and rejected JSON payloads. Invalid JSON gets a placeholder. Requests that fail authentication, header checks or the body size limit leave the previous snapshot unchanged. Check the timestamp. Headers are never copied. Keep the output out of logs and tickets. Remove the setting and recreate the container to disable capture and discard the snapshot.
 
-Successful imports return 204 with no body. An export containing only unknown metrics returns 204 without saving readings. If recognized metrics are present but none are enabled, the receiver returns 422 to flag a profile mismatch. Invalid enabled measurements or malformed envelopes still reject the whole request. A conflicting reading awaits review on Track. Missing data leaves saved values alone.
+Successful imports return 204 with no body. An export containing only unknown metrics returns 204 without saving readings. If recognized metrics are present but none are enabled, the receiver returns 422 to flag a profile mismatch. Invalid enabled measurements or malformed envelopes still reject the whole request. Missing data leaves saved values alone.
 
 ## Optional HTTPS uploads with Compose
 

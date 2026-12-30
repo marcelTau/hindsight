@@ -328,16 +328,25 @@ async fn upgrades_version_four_and_restores_backups_before_and_after_upgrade() {
     .execute(&old)
     .await
     .unwrap();
-    let app = router(old.clone());
-    let original_day = get(&app, DAY).await;
-    let original_analytics = get(&app, ANALYTICS).await;
     old.close().await;
     std::fs::copy(&file, &backup_v4).unwrap();
 
     let pool = open(&file).await.unwrap();
     let app = router(pool.clone());
-    assert_eq!(get(&app, DAY).await, original_day);
-    assert_eq!(get(&app, ANALYTICS).await, original_analytics);
+    let original_day = get(&app, DAY).await;
+    let original_analytics = get(&app, ANALYTICS).await;
+    assert_eq!(original_day["note"], "Example note");
+    assert_eq!(original_day["happiness"], 7);
+    assert_eq!(original_day["steps"]["total"], 0);
+    let event_day = original_analytics["days"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|day| day["day"] == "2031-02-04")
+        .unwrap();
+    assert_eq!(event_day["happiness"], 7);
+    assert_eq!(event_day["steps"], json!({"value":0}));
+    assert_eq!(event_day["checked"], json!([1]));
     assert_eq!(get(&app, RANGE).await["events"], json!([]));
     let event = create(
         &app,
@@ -361,7 +370,7 @@ async fn upgrades_version_four_and_restores_backups_before_and_after_upgrade() {
             .fetch_one(&pool)
             .await
             .unwrap();
-        assert_eq!(version, 6);
+        assert_eq!(version, 7);
         let app = router(pool.clone());
         assert_eq!(get(&app, DAY).await, original_day);
         assert_eq!(get(&app, ANALYTICS).await, original_analytics);

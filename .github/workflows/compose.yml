@@ -109,7 +109,7 @@ jobs:
           test "$(upload_status -H "@$HINDSIGHT_UPLOAD_DIR/auth" --json "$body" "$endpoint")" = 204
           docker compose restart journal
           test "$(upload_status -H "@$HINDSIGHT_UPLOAD_DIR/auth" --json "$body" "$endpoint")" = 204
-          curl -fsS http://127.0.0.1:3000/api/v1/days/2030-04-03/measurements | jq -e '.steps.value == 33 and .pending == []'
+          curl -fsS http://127.0.0.1:3000/api/v1/days/2030-04-03/measurements | jq -e '.steps.value == 33 and (has("pending") | not) and (.steps | has("complete") | not)'
           # A trusted certificate does not bypass the IP allowlist.
           HINDSIGHT_UPLOAD_PEER=127.0.0.1 docker compose up -d --no-build --force-recreate
           curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:3000/ >/dev/null

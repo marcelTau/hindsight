@@ -96,7 +96,6 @@ async fn variable_step_labels_share_one_daily_total_only_when_enabled() {
     }
     let saved = read(&journal, VIEW).await;
     assert_eq!(saved["steps"]["source"], "steps");
-    assert_eq!(saved["pending"], json!([]));
 
     let mut other = body["data"]["metrics"][0]["data"][0].clone();
     other["source"] = json!("Other");
@@ -111,12 +110,10 @@ async fn variable_step_labels_share_one_daily_total_only_when_enabled() {
     check(&receiver, post("a"), body.to_string(), 204).await;
     let updated = read(&journal, VIEW).await;
     assert_eq!(updated["steps"]["value"], 35);
-    assert_eq!(updated["steps"]["complete"], false);
-    assert_eq!(updated["pending"], json!([]));
 }
 
 #[tokio::test]
-async fn separate_profiles_accept_retries_and_hold_corrections() {
+async fn separate_profiles_accept_retries_and_apply_corrections() {
     let (_dir, receiver, journal) = setup().await;
     for _ in 0..2 {
         check(&receiver, post("a"), daily().to_string(), 204).await;
@@ -124,30 +121,31 @@ async fn separate_profiles_accept_retries_and_hold_corrections() {
     }
     let initial = read(&journal, VIEW).await;
     assert_eq!(initial["steps"]["value"], 0);
-    assert_eq!(initial["steps"]["complete"], false);
     assert_eq!(initial["energy"]["source"], "log");
     assert_eq!(initial["weights"].as_array().unwrap().len(), 2);
     assert_eq!(
         initial["weights"][0]["observed_at"],
         "2030-04-03T00:05:00+02:00"
     );
-    assert_eq!(initial["pending"], json!([]));
     let mut lower = daily();
     lower["data"]["metrics"][1]["data"][0]["qty"] = json!(700.5);
-    for _ in 0..2 {
-        check(&receiver, post("a"), lower.to_string(), 204).await;
-        check(
-            &receiver,
-            post("a"),
-            json!({"data":{"metrics":[]}}).to_string(),
-            204,
-        )
-        .await;
-    }
+    check(&receiver, post("a"), lower.to_string(), 204).await;
     let revised = read(&journal, VIEW).await;
-    assert_eq!(revised["energy"], initial["energy"]);
-    assert_eq!(revised["pending"].as_array().unwrap().len(), 1);
-    assert_eq!(revised["pending"][0]["value"], 700.5);
+    assert_eq!(revised["energy"]["value"], 700.5);
+    assert_eq!(revised["steps"], initial["steps"]);
+    assert_eq!(revised["weights"], initial["weights"]);
+    check(&receiver, post("a"), lower.to_string(), 204).await;
+    check(
+        &receiver,
+        post("a"),
+        json!({"data":{"metrics":[]}}).to_string(),
+        204,
+    )
+    .await;
+    assert_eq!(
+        read(&journal, VIEW).await["energy"]["id"],
+        revised["energy"]["id"]
+    );
 }
 
 #[tokio::test]
@@ -258,7 +256,6 @@ async fn nutrition_summaries_share_the_daily_feed_and_normalize_units() {
     body["data"]["metrics"][2]["units"] = json!("g");
     check(&receiver, post("a"), body.to_string(), 204).await;
     let updated = read(&journal, VIEW).await;
-    assert_eq!(updated["pending"], json!([]));
     assert_eq!(updated["energy"]["value"], 990.0);
     assert_eq!(updated["protein"]["value"], 32.0);
     assert_eq!(updated["caffeine"]["value"], 120.0);
@@ -272,7 +269,6 @@ async fn nutrition_summaries_share_the_daily_feed_and_normalize_units() {
     check(&receiver, post("a"), body.to_string(), 204).await;
     let updated = read(&journal, VIEW).await;
     assert_eq!(updated["energy"]["id"], rounded["energy"]["id"]);
-    assert_eq!(updated["pending"], json!([]));
     body["data"]["metrics"][3]["units"] = json!("ml");
     check(&receiver, post("a"), body.to_string(), 422).await;
     assert_eq!(read(&journal, VIEW).await, updated);
@@ -307,7 +303,6 @@ async fn daily_weight_shares_the_daily_token_and_updates_one_local_average() {
     group["data"][0]["qty"] = json!(60.75);
     check(&receiver, post("a"), body.to_string(), 204).await;
     let updated = read(&journal, VIEW).await;
-    assert_eq!(updated["pending"], json!([]));
     assert_eq!(updated["weights"].as_array().unwrap().len(), 1);
     assert_eq!(updated["weights"][0]["value"], 60.75);
     let report = read(
@@ -348,7 +343,6 @@ async fn body_mass_uses_the_weight_profile_and_replay_identity() {
         check(&receiver, post("b"), original.to_string(), 204).await;
         let replay = read(&journal, VIEW).await;
         assert_eq!(replay["weights"], saved["weights"]);
-        assert_eq!(replay["pending"], json!([]));
 
         check(&receiver, post("a"), export.to_string(), 422).await;
         let mut both = original;
@@ -384,7 +378,6 @@ async fn mixed_exports_skip_unsupported_groups_and_keep_profile_boundaries() {
     assert_eq!(saved["steps"]["value"], 0);
     assert!(saved["energy"].is_null());
     assert_eq!(saved["weights"], json!([]));
-    assert_eq!(saved["pending"], json!([]));
     check(&receiver, post("b"), body.to_string(), 204).await;
     assert_eq!(
         read(&journal, VIEW).await["weights"]

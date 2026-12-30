@@ -38,6 +38,7 @@ pub async fn open(file: &std::path::Path) -> Result<SqlitePool, sqlx::Error> {
         include_str!("../migrations/004_measurements.sql"),
         include_str!("../migrations/005_events.sql"),
         include_str!("../migrations/006_nutrition.sql"),
+        include_str!("../migrations/007_latest_readings.sql"),
     ];
     let version = sqlx::query_scalar::<_, i64>("PRAGMA user_version")
         .fetch_one(&mut *tx)
@@ -131,16 +132,18 @@ type Reply = Result<Json<Value>, Error>;
 async fn load(db: &mut SqliteConnection, day: &str) -> Reply {
     let (tags, reflections) = writing::load(db, day).await?;
     let row = sqlx::query(
-        "SELECT note,happiness,total,unit,source,complete,observed_at
+        "SELECT note,happiness,total,unit,source,observed_at
         FROM (SELECT ? AS day) LEFT JOIN days USING(day) LEFT JOIN steps USING(day)",
     )
     .bind(day)
     .fetch_one(db)
     .await?;
-    let steps = row.try_get::<Option<i32>,_>("total")?.map(|total| json!({
-        "total":total,"unit":row.get::<String,_>("unit"),"source":row.get::<String,_>("source"),
-        "complete":row.get::<bool,_>("complete"),"observed_at":row.get::<Option<String>,_>("observed_at")
-    }));
+    let steps = row.try_get::<Option<i32>, _>("total")?.map(|total| {
+        json!({
+            "total":total,"unit":row.get::<String,_>("unit"),"source":row.get::<String,_>("source"),
+            "observed_at":row.get::<Option<String>,_>("observed_at")
+        })
+    });
     Ok(Json(
         json!({"day":day,"tags":tags,"reflections":reflections,"note":row.try_get::<Option<String>,_>("note")?,
         "happiness":row.try_get::<Option<i32>,_>("happiness")?,"steps":steps}),
@@ -208,7 +211,7 @@ async fn edit(
         .await?;
     }
     if let Some(steps) = fields.get("steps") {
-        measurements::manual_total(&mut tx, &day, "steps", steps.as_i64(), true).await?;
+        measurements::manual_total(&mut tx, &day, "steps", steps.as_i64()).await?;
     }
     writing::edit(&mut tx, &day, &body).await?;
     let result = load(&mut tx, &day).await?;
@@ -270,7 +273,7 @@ async fn compare(
     let mut tx = pool.begin().await?;
     for day in week_dates(start)? {
         let (score, total): (Option<i32>, Option<i32>) = sqlx::query_as(
-            "SELECT happiness, CASE WHEN complete THEN total END
+            "SELECT happiness, total
              FROM (SELECT ? AS day) LEFT JOIN days USING(day) LEFT JOIN steps USING(day)",
         )
         .bind(&day)
