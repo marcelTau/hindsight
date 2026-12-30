@@ -1,3 +1,7 @@
+<script module lang="ts">
+  export type HabitDraft = { id?: number, name: string, start_day: string }
+</script>
+
 <script lang="ts">
   import { onMount, tick } from 'svelte'
   import { request } from './live.ts'
@@ -6,14 +10,13 @@
   import { weekStart } from './navigation.ts'
   type Habit = Definition & { checked: string[] }
   type List = { habits: Habit[] }
-  type Draft = { id?: number, name: string }
 
   let { day, drafts, busy, begin, finish }: {
-    day: string, drafts: Map<string, Draft>, busy: boolean, begin: () => void, finish: () => void
+    day: string, drafts: Map<string, HabitDraft>, busy: boolean, begin: () => void, finish: () => void
   } = $props()
 
   let habits = $state<Habit[]>()
-  let draft = $state<Draft>()
+  let draft = $state<HabitDraft>()
   let input = $state<HTMLInputElement>()
   let error = $state('')
   let start = $state('')
@@ -41,7 +44,7 @@
 
   async function edit(item?: Habit) {
     error = ''
-    draft = { id: item?.id, name: item?.name ?? '' }
+    draft = { id: item?.id, name: item?.name ?? '', start_day: item?.start_day ?? day }
     drafts.set(day, draft)
     await tick()
     input?.select()
@@ -94,12 +97,12 @@
     }
   }
 
-  function saveName({ id, name }: Draft) {
+  function saveHabit({ id, name, start_day }: HabitDraft) {
     write(async () => {
       const saved = await request<Definition>(id ? 'habits/' + id : 'habits', {
         method: id ? 'PATCH' : 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(id ? { name } : { name, start_day: day }),
+        body: JSON.stringify({ name, start_day }),
       })
       if (id) {
         habits = habits?.map(item => item.id === id ? { ...item, ...saved } : item)
@@ -107,7 +110,7 @@
         habits?.push({ ...saved, checked: [] })
       }
       cancel()
-    }, 'Could not save the habit. Check the name and try again.')
+    }, 'Could not save the habit. Check the name and start date and try again.')
   }
 
   function archive(item: Habit) {
@@ -146,15 +149,20 @@
   </div>
   {#if habits}
     {#if draft}
-      <form onsubmit={event => { event.preventDefault(); if (draft) saveName(draft) }}>
+      <form onsubmit={event => { event.preventDefault(); if (draft) saveHabit(draft) }}>
         <fieldset disabled={busy}>
-          <label for="habit">{draft.id ? 'Rename across all days' : 'New habit from ' + day}</label>
+          <label for="habit">{draft.id ? 'Habit name across all days' : 'New habit'}</label>
           <input id="habit" autocomplete="off" required bind:this={input} bind:value={draft.name}/>
+          <label for="habit-start">Start date</label>
+          <input id="habit-start" type="date" required min="0001-01-01" max={current?.start_day ?? day}
+            bind:value={draft.start_day}/>
+          <small>Choose an earlier date to backfill. Unticked days from that date count as No.
+            {draft.id ? 'You can only move the start earlier.' : ''}</small>
           <div class="actions">
-            <button disabled={!draft.name.trim()}>{draft.id ? 'Rename' : 'Create'}</button>
+            <button disabled={!draft.name.trim()}>{draft.id ? 'Save habit' : 'Create'}</button>
             <button type="button" class="link" onclick={cancel}>Cancel</button>
             {#if current && !current.end_day && current.start_day <= day}
-              <button type="button" class="link" disabled={draft.name !== current.name}
+              <button type="button" class="link" disabled={draft.name !== current.name || draft.start_day !== current.start_day}
                 onclick={() => archive(current)}>Archive</button>
             {/if}
           </div>

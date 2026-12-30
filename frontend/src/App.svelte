@@ -6,7 +6,7 @@
   import WritingFields from './lib/WritingFields.svelte'
   import { writingChanges, type Writing } from './lib/journal.ts'
   import Measurements from './lib/Measurements.svelte'
-  import Habits from './lib/Habits.svelte'
+  import Habits, { type HabitDraft } from './lib/Habits.svelte'
   import Chart from './lib/Chart.svelte'
   import Trends from './lib/Trends.svelte'
   import { trendsLink, type TrendRoute } from './lib/trends.ts'
@@ -49,7 +49,7 @@
   let writing = $state<Writing>({ tags: [], reflections: [], tag: '' })
   let question = $state({ id: 0, wording: '' })
   const drafts = new Map<string, { entry: Day, note: string, rating: string, writing: Writing }>()
-  const habitDrafts = new Map<string, { id?: number, name: string }>()
+  const habitDrafts = new Map<string, HabitDraft>()
   let otherDrafts = $state(0)
   let pending = false
   let marking = false
