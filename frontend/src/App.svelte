@@ -71,7 +71,7 @@
 
   function groups(review: Week | HabitWeek) {
     return 'completed' in review
-      ? [['Checked', review.completed], ['Unchecked', review.unchecked],
+      ? [['Yes', review.completed], ['No', review.unchecked],
         ['Excluded', review.excluded], ['Outside period', review.outside]] as const
       : [['≥ ' + number(applied), review.at_or_above], ['< ' + number(applied), review.below],
         ['Excluded', review.excluded]] as const
@@ -258,7 +258,7 @@
         {#if !busy && !habits}
           <small>Could not load habits. <button type="button" class="link" onclick={() => navigate()}>Retry</button></small>
         {:else if habits?.length === 0}
-          <small>Add a habit in Track to compare checked and unchecked days.</small>
+          <small>Add a habit in Track to compare days you did it with days you didn’t.</small>
         {/if}
       </form>
 
@@ -287,7 +287,7 @@
         </div>
 
         {#if 'completed' in week}
-          <small>Scores range from 1 to 10. Only rated days in the active period count. Unchecked includes days you left blank.
+          <small>Scores range from 1 to 10. Only rated days in the active period count. An empty box counts as No.
             A dash means no average. Open a date to review the entry.</small>
         {:else}
           <Chart days={week.days}/>
@@ -304,7 +304,7 @@
                 </th>
                 <td>{row.happiness ?? '—'}</td>
                 {#if 'checked' in row}
-                  <td>{row.reason === 'outside_period' ? '—' : row.checked ? 'Checked' : 'Unchecked'}</td>
+                  <td>{row.reason === 'outside_period' ? '—' : row.checked ? 'Yes' : 'No'}</td>
                   <td>{row.reason ? reasons[row.reason] : 'Included'}</td>
                 {:else if 'at_or_above' in week}
                   <td>{row.steps === null ? '—' : number(row.steps)}</td>

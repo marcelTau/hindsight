@@ -346,6 +346,9 @@ test('archived habit averages follow a rating correction and retain the step fil
   }
   await check(['7.0', '6.3', '2', '0'])
   assert.equal(page.url(), steps + '/' + id)
+  assert.deepEqual(await page.locator('tbody td:nth-last-child(2)').allTextContents(), [
+    'Yes', 'Yes', 'No', 'No', 'No', 'Yes', 'No',
+  ])
   assert.deepEqual(await page.locator('tbody td:last-child').allTextContents(), [
     'Included', 'Included', 'Included', 'Included', 'Included', 'No rating', 'No rating',
   ])
@@ -578,7 +581,7 @@ test('Trends loads one range, inspects dates and reloads edits with the same sel
   assert.equal(await page.locator('.trend-row svg').count(), 2)
 
   await page.getByRole('button', { name: 'Fold stars' }).click()
-  await details.getByText('Checked', { exact: true }).waitFor()
+  await details.getByText('Yes', { exact: true }).waitFor()
   assert.equal(requests.length, 1)
   await page.getByRole('button', { name: 'Year', exact: true }).click()
   await page.getByLabel('Inspect month').waitFor()
@@ -770,7 +773,7 @@ test('daily habit marks share date selection with measurements and stay categori
   const inspector = page.getByLabel('Inspect date')
   const smoothing = page.getByLabel('Smoothing')
   const checked = habit.locator('svg path[fill="#65528b"]')
-  const unchecked = habit.locator('svg path[stroke="#65528b"]')
+  const unchecked = habit.locator('svg path[fill="#b46946"]')
   const inactive = habit.locator('svg path[fill="#778781"]')
   await checked.waitFor()
   const checkedBar = await checked.boundingBox()
@@ -785,11 +788,11 @@ test('daily habit marks share date selection with measurements and stay categori
     const box = await mark.boundingBox()
     assert.ok(box && box.width > 0 && box.height > 0)
   }
-  for (const label of ['Checked', 'Unchecked', 'Inactive']) {
+  for (const label of ['Yes', 'No', 'Inactive']) {
     await key.getByText(label, { exact: true }).waitFor()
   }
   await checked.click()
-  await details.getByRole('cell', { name: 'Checked', exact: true }).waitFor()
+  await details.getByRole('cell', { name: 'Yes', exact: true }).waitFor()
   assert.equal(await inspector.inputValue(), '1')
   const habitHighlight = await habit.locator('.highlight div').boundingBox()
   const metricHighlight = await measurement.locator('.highlight div').boundingBox()
@@ -800,7 +803,7 @@ test('daily habit marks share date selection with measurements and stay categori
   await smoothing.selectOption('raw')
   await checked.waitFor()
   await inspector.press('ArrowDown')
-  await details.getByRole('cell', { name: 'Unchecked', exact: true }).waitFor()
+  await details.getByRole('cell', { name: 'No', exact: true }).waitFor()
   assert.equal(await inspector.inputValue(), '2')
   await inactive.first().click()
   await details.getByRole('cell', { name: 'Inactive', exact: true }).waitFor()
@@ -816,7 +819,7 @@ test('daily habit marks share date selection with measurements and stay categori
   await checked.nth(1).waitFor()
   assert.equal(await checked.count(), 2)
   assert.equal(await inactive.count(), 0)
-  assert.equal(await key.getByText('Checked', { exact: true }).count(), 0)
+  assert.equal(await key.getByText('Yes', { exact: true }).count(), 0)
   await inspector.selectOption('4')
   await page.locator('summary').filter({ hasText: 'Chart details and coverage' }).press('Enter')
   const coverage = page.getByRole('table', { name: 'Chart coverage' })
