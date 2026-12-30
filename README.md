@@ -151,6 +151,7 @@ After a restart, repeat the checks. To rotate credentials or renew certificates,
 
 SQLite stores the journal at `~/.local/share/hindsight/journal.sqlite`. Keep your home directory, settings, backups and exports outside the checkout. The file contains private text and readings.
 
+* **Online backup** for a native schema 7 journal with the current binary uses `hindsight --snapshot /absolute/path/to/new-directory`. Choose a fresh directory under an existing private parent outside the checkout. The command reads committed data, checks SQLite integrity and foreign keys, and exits without starting a server. Only keep the result on success. The database is unencrypted. Preserve a separate protected copy away from this disk.
 * **Back up** after stopping the server. If SQLite sidecar files such as `journal.sqlite-journal` or `journal.sqlite-wal` remain, preserve the entire directory and resolve recovery before copying the database alone. Otherwise copy `journal.sqlite` to a new file in private storage with permissions 0600.
 * **Restore** with the server stopped. Move the current journal directory aside, recreate it with permissions 0700 and copy the backup into it as `journal.sqlite` with permissions 0600. Restart, reopen a known date and check the weekly review before discarding the previous copy.
 

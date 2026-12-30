@@ -96,8 +96,71 @@ fn listeners() -> Result<((&'static str, u16), bool), &'static str> {
     }
 }
 
+// Run in a separate process, without opening listeners or migrating the source.
+async fn snapshot(directory: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
+    use sqlx::{ConnectOptions, sqlite::SqliteConnectOptions};
+    use std::os::unix::fs::PermissionsExt;
+
+    let source = database_path()?;
+    let checkout = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .to_owned();
+    if !directory.is_absolute()
+        || directory
+            .parent()
+            .ok_or("missing parent")?
+            .canonicalize()?
+            .starts_with(checkout)
+    {
+        return Err("invalid destination".into());
+    }
+    let mut db = SqliteConnectOptions::new()
+        .filename(source)
+        .read_only(true)
+        .connect()
+        .await?;
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(&mut db)
+        .await?;
+    if version != 7 {
+        return Err("unexpected schema".into());
+    }
+    fs::DirBuilder::new().mode(0o700).create(directory)?;
+    let path = directory.join("journal.sqlite");
+    sqlx::query("VACUUM INTO ?")
+        .bind(path.to_str().ok_or("invalid path")?)
+        .execute(&mut db)
+        .await?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+    let mut copy = SqliteConnectOptions::new()
+        .filename(&path)
+        .read_only(true)
+        .connect()
+        .await?;
+    let checks: Vec<String> = sqlx::query_scalar("PRAGMA integrity_check")
+        .fetch_all(&mut copy)
+        .await?;
+    if checks != ["ok"]
+        || sqlx::query("PRAGMA foreign_key_check")
+            .fetch_optional(&mut copy)
+            .await?
+            .is_some()
+    {
+        return Err("invalid snapshot".into());
+    }
+    Ok(())
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), &'static str> {
+    if let [flag, destination] = env::args_os().skip(1).collect::<Vec<_>>().as_slice()
+        && flag == "--snapshot"
+    {
+        return snapshot(std::path::Path::new(destination))
+            .await
+            .map_err(|_| "Cannot create verified snapshot");
+    }
     let (bind, https) = listeners()?;
     let path = database_path().map_err(|_| "Cannot prepare local storage")?;
     let pool = hindsight::open(&path)
