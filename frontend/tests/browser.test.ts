@@ -121,6 +121,9 @@ test('live journal edits, restart and restore on laptop and phone', async contex
   }
 
   assert.deepEqual(await summary.locator('b').allTextContents(), ['—', '—', '7'])
+  const logo = page.locator('header img')
+  await logo.evaluate((img: HTMLImageElement) => img.decode())
+  assert.equal(await page.locator('link[rel="icon"]').getAttribute('href'), await logo.getAttribute('src'))
   assert.equal((await page.request.get(server.url + '/journal.sqlite')).status(), 404)
   assert.equal((await page.request.get(server.url + '/assets/private.js')).status(), 404)
   await day('Mon').focus()

@@ -12,6 +12,10 @@
   import { trendsLink, type TrendRoute } from './lib/trends.ts'
   import { changes, label, maxSteps, shift, type Journal, type Week, type Day } from './lib/journal.ts'
 
+  const logo = 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+    <rect width="32" height="32" rx="9" fill="#165649"/>
+    <path d="M6 22h20M8 18a8 8 0 0 1 16 0M12 18a4 4 0 0 1 8 0" fill="none" stroke="#fff9dc" stroke-width="2"/>
+  </svg>`)
   let { journal }: { journal: Journal } = $props()
   let week = $state<Week | HabitWeek>()
   let habits = $state<Definition[]>()
@@ -195,13 +199,13 @@
 </script>
 
 <svelte:window onhashchange={() => navigate()} onbeforeunload={warn}/>
-<svelte:head><title>{analytics ? 'Analytics' : 'Track'} · Hindsight</title></svelte:head>
+<svelte:head>
+  <title>{analytics ? 'Analytics' : 'Track'} · Hindsight</title>
+  <link rel="icon" type="image/svg+xml" href={logo}/>
+</svelte:head>
 
 <header>
-  <strong><svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true">
-    <rect width="32" height="32" rx="9" fill="#165649"/>
-    <path d="M6 22h20M8 18a8 8 0 0 1 16 0M12 18a4 4 0 0 1 8 0" fill="none" stroke="#fff9dc" stroke-width="2"/>
-  </svg>Hindsight</strong>
+  <strong><img src={logo} width="32" height="32" alt=""/>Hindsight</strong>
   <nav aria-label="Journal">
     <a href={trackLink(selected, trendReturn)} aria-current={!analytics ? 'page' : undefined}>Track</a>
     <a href={trendReturn ?? reviewLink(start, applied)} aria-current={analytics ? 'page' : undefined}>Analytics</a>
