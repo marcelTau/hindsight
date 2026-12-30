@@ -197,7 +197,7 @@
     return value === null ? '—' : formatMetric(value, metric, number) + (unit === '% checked' ? unit : ' ' + unit)
   }
 
-  const habitLabels = { checked: 'Checked', unchecked: 'Unchecked', inactive: 'Inactive' }
+  const habitLabels = { checked: 'Yes', unchecked: 'No', inactive: 'Inactive' }
   const bucketLabel = (group: Bucket) => monthly
     ? monthLabel(group.days[0].day) : inspectorLabel(group.key, crossYear)
 </script>
@@ -463,9 +463,9 @@
           {#if hasZero}<li><span class="key-mark zero" aria-hidden="true"></span>Zero</li>{/if}
         {/if}
         {#if dailyHabits}
-          <li><span class="key-mark checked" aria-hidden="true"></span>Checked</li>
-          <li><span class="key-mark unchecked" aria-hidden="true"></span>Unchecked</li>
-          <li><span class="key-mark inactive" aria-hidden="true"></span>Inactive</li>
+          <li><span class="key-mark checked" aria-hidden="true"></span>{habitLabels.checked}</li>
+          <li><span class="key-mark unchecked" aria-hidden="true"></span>{habitLabels.unchecked}</li>
+          <li><span class="key-mark inactive" aria-hidden="true"></span>{habitLabels.inactive}</li>
         {/if}
       </ul>
       {#if hasMeasurements}
@@ -515,7 +515,7 @@
   .key-mark { display: inline-block; flex: none; background: #166557; }
   .key-mark.bar { width: 7px; height: 11px; }
   .key-mark.checked { width: 9px; height: 14px; background: #65528b; }
-  .key-mark.unchecked { width: 9px; height: 6px; border: 1px solid #65528b; background: #f0ecf7; }
+  .key-mark.unchecked { width: 9px; height: 6px; background: #b46946; }
   .key-mark.zero, .key-mark.inactive { width: 9px; height: 2px; }
   .key-mark.inactive { background: #778781; }
   .coverage { margin-top: 12px; }

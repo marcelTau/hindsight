@@ -46,9 +46,7 @@
     const columns = marks?.map(mark => {
       // Habit heights encode states only. The numeric scale is hidden on these rows.
       if (mark === 'inactive') return { value: 0, itemStyle: { color: '#778781' } }
-      if (mark === 'unchecked') return {
-        value: .3, itemStyle: { color: '#f0ecf7', borderColor: color, borderWidth: 1 },
-      }
+      if (mark === 'unchecked') return { value: .3, itemStyle: { color: '#b46946' } }
       return 1
     }) ?? values
     chart.setOption({
