@@ -30,6 +30,17 @@
   let analytics = $state(false)
   let trendState = $state<TrendRoute>()
   let trendReturn = $state<string>()
+  const trendKey = 'hindsight.trends'
+  function savedTrends() {
+    try {
+      const link = sessionStorage.getItem(trendKey)
+      if (link?.startsWith('#analytics/trends?')) return link
+    } catch {
+      // Storage can be blocked by browser settings.
+    }
+    return '#analytics/trends'
+  }
+  let lastTrends = $state(savedTrends())
   let selected = $state(today)
   let writing = $state<Writing>({ tags: [], reflections: [], tag: '' })
   let question = $state({ id: 0, wording: '' })
@@ -107,6 +118,12 @@
         const refreshHeading = !trendState
         trendState = next.trends
         trendReturn = trendsLink(next.trends)
+        lastTrends = trendReturn
+        try {
+          sessionStorage.setItem(trendKey, lastTrends)
+        } catch {
+          // Keep the in-memory link for navigation even when storage is unavailable.
+        }
         if (!refreshHeading) focus = false
       } else if (next.analytics) {
         trendState = undefined
@@ -202,7 +219,7 @@
   {#if analytics}
     <nav class="analytics-views" aria-label="Analytics views">
       <a href={reviewLink(start, applied)} aria-current={!trendState ? 'page' : undefined}>Weekly</a>
-      <a href={trendReturn ?? '#analytics/trends'} aria-current={trendState ? 'page' : undefined}>Trends</a>
+      <a href={trendReturn ?? lastTrends} aria-current={trendState ? 'page' : undefined}>Trends</a>
     </nav>
   {/if}
   {#if trendState}

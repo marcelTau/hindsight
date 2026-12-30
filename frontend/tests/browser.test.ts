@@ -525,7 +525,8 @@ test('Trends loads one range, inspects dates and reloads edits with the same sel
   })
   const browser = await chromium.launch({ channel: 'chrome' })
   context.after(() => browser.close())
-  const page = await browser.newPage({ viewport: { width: 360, height: 800 }, timezoneId: 'Pacific/Auckland' })
+  const tabs = await browser.newContext({ viewport: { width: 360, height: 800 }, timezoneId: 'Pacific/Auckland' })
+  const page = await tabs.newPage()
   page.setDefaultTimeout(7500)
   await page.clock.setFixedTime(new Date('2024-02-28T12:15:00Z'))
   const api = server.url + '/api/v1'
@@ -617,8 +618,17 @@ test('Trends loads one range, inspects dates and reloads edits with the same sel
   assert.equal(await page.getByRole('button', { name: 'Year', exact: true }).getAttribute('aria-pressed'), 'true')
   assert.equal(await page.getByRole('button', { name: 'Fold stars' }).getAttribute('aria-pressed'), 'true')
   assert.equal(await page.getByLabel('Inspect month').inputValue(), '1')
+  const selectedTrends = page.url()
   await page.getByRole('link', { name: 'Weekly' }).click()
   await page.locator('figure svg').waitFor()
+  await page.reload()
+  await page.getByRole('link', { name: 'Trends' }).click()
+  await page.getByLabel('Inspect month').waitFor()
+  assert.equal(page.url(), selectedTrends)
+  const fresh = await page.context().newPage()
+  await fresh.goto(server.url + '/#analytics')
+  assert.equal(await fresh.getByRole('link', { name: 'Trends' }).getAttribute('href'), '#analytics/trends')
+  await fresh.close()
 })
 
 test('trend controls preserve the selected day, show baseline coverage and disambiguate years', async context => {
