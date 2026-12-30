@@ -63,6 +63,14 @@ impl From<sqlx::Error> for ImportError {
 /// Apply a validated batch atomically. The adapter handles authentication,
 /// metric selection and conversion of wire timestamps to RFC3339 with ±HH:MM.
 pub async fn import(pool: &SqlitePool, samples: &[Sample<'_>]) -> Result<(), ImportError> {
+    import_batch(pool, samples, None).await
+}
+
+pub(super) async fn import_batch(
+    pool: &SqlitePool,
+    samples: &[Sample<'_>],
+    covered: Option<&str>,
+) -> Result<(), ImportError> {
     let mut tx = pool.begin().await?;
     let mut totals = std::collections::HashSet::new();
     let received: String = sqlx::query_scalar("SELECT strftime('%Y-%m-%dT%H:%M:%SZ','now')")
@@ -180,6 +188,25 @@ pub async fn import(pool: &SqlitePool, samples: &[Sample<'_>]) -> Result<(), Imp
         .await?;
         if conflict && daily && !average {
             advance_total(&mut tx, day, metric, source, amount).await?;
+        }
+    }
+    // Finalize only a matching current import after processing increases and
+    // replays. Never promote missing, manual, cleared or disputed readings.
+    if let Some(day) = covered {
+        for sample in samples {
+            if total_unit(sample.metric).is_none()
+                || local_day(sample.observed_at, true) != Some(day)
+            {
+                continue;
+            }
+            sqlx::query("UPDATE measurements SET complete=1
+                WHERE day=? AND metric=? AND source=? AND amount=? AND state='current'
+                  AND complete=0 AND received_at IS NOT NULL
+                  AND NOT EXISTS (SELECT 1 FROM measurements p
+                    WHERE p.day=measurements.day AND p.metric=measurements.metric AND p.state='pending')")
+                .bind(day).bind(sample.metric).bind(sample.source)
+                .bind(amount(sample.metric,sample.unit,sample.value).ok_or(ImportError::Invalid)?)
+                .execute(&mut *tx).await?;
         }
     }
     tx.commit().await?;

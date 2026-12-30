@@ -1,5 +1,5 @@
 //! Isolated, write-only adapter. Never mount this router on the journal listener.
-use crate::measurements::{ImportError, Sample, import};
+use crate::measurements::{ImportError, Sample, import_batch};
 use axum::{
     Router,
     body::to_bytes,
@@ -156,6 +156,7 @@ fn decode(bytes: &[u8], profile: &Profile) -> Result<Export, Status> {
         let points = group["data"].as_array().ok_or(INVALID)?;
         count += points.len();
         if count > 512 {
+            eprintln!("Health import rejected: over 512 points. Check daily grouping.");
             return Err(Status::PAYLOAD_TOO_LARGE);
         }
         let name = group["name"].as_str().ok_or(INVALID)?;
@@ -233,7 +234,36 @@ fn kcal_from_kj(kj: f64) -> Result<f64, Status> {
     Ok(rounded / 1000.0)
 }
 
-async fn store(pool: &SqlitePool, profile: &Profile, export: Export) -> Result<Status, Status> {
+// A trusted daily feed explicitly asserts the Default range. Require both
+// consecutive local midnights in the enabled groups of this same request.
+fn covered_day(samples: &[Sample<'_>]) -> Option<String> {
+    let mut dates = std::collections::BTreeMap::new();
+    for sample in samples {
+        let at = DateTime::parse_from_rfc3339(sample.observed_at).ok()?;
+        if let Some(other) = dates.insert(at.date_naive(), at)
+            && other != at
+        {
+            return None;
+        }
+    }
+    if dates.len() != 2 {
+        return None;
+    }
+    let (&day, &start) = dates.first_key_value()?;
+    let (&next, &end) = dates.last_key_value()?;
+    let hours = (end - start).num_seconds();
+    (day.succ_opt() == Some(next)
+        && (23 * 3600..=25 * 3600).contains(&hours)
+        && end <= DateTime::<chrono::Utc>::from(std::time::SystemTime::now()))
+    .then(|| day.to_string())
+}
+
+async fn store(
+    pool: &SqlitePool,
+    profile: &Profile,
+    export: Export,
+    daily_range: bool,
+) -> Result<Status, Status> {
     let mut times = Vec::new();
     let mut rows = Vec::new();
     let mut seen = std::collections::HashSet::new();
@@ -308,10 +338,17 @@ async fn store(pool: &SqlitePool, profile: &Profile, export: Export) -> Result<S
             observed_at: time,
         })
         .collect();
-    import(pool, &samples).await.map_err(|err| match err {
-        ImportError::Invalid => INVALID,
-        ImportError::Storage => Status::SERVICE_UNAVAILABLE,
-    })?;
+    let covered = if daily_range && profile.weight.is_none() {
+        covered_day(&samples)
+    } else {
+        None
+    };
+    import_batch(pool, &samples, covered.as_deref())
+        .await
+        .map_err(|err| match err {
+            ImportError::Invalid => INVALID,
+            ImportError::Storage => Status::SERVICE_UNAVAILABLE,
+        })?;
     Ok(Status::NO_CONTENT)
 }
 
@@ -365,11 +402,17 @@ async fn receive_upload(
     {
         return Err(Status::UNSUPPORTED_MEDIA_TYPE);
     }
-    let bytes = to_bytes(req.into_body(), LIMIT)
-        .await
-        .map_err(|_| Status::PAYLOAD_TOO_LARGE)?;
+    let mut ranges = headers.get_all("x-hindsight-range").iter();
+    let daily_range =
+        ranges.next().is_some_and(|v| v == "default-daily") && ranges.next().is_none();
+    let bytes = to_bytes(req.into_body(), LIMIT).await.map_err(|_| {
+        eprintln!(
+            "Health import rejected while reading body (256 KiB limit). Check daily grouping."
+        );
+        Status::PAYLOAD_TOO_LARGE
+    })?;
     let result = match decode(&bytes, profile) {
-        Ok(export) => store(pool, profile, export).await,
+        Ok(export) => store(pool, profile, export, daily_range).await,
         Err(status) => Err(status),
     };
     if let Some(dir) = diagnostics {

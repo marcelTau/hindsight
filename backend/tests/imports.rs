@@ -76,6 +76,104 @@ async fn configured(settings: Value) -> (tempfile::TempDir, Router, Router) {
 }
 
 #[tokio::test]
+async fn default_range_preserves_manual_totals_and_requires_consecutive_days() {
+    let (_dir, receiver, journal) = setup().await;
+    let previous = "/api/v1/days/2024-10-27/measurements";
+    let edit = Request::patch(previous)
+        .header("content-type", "application/json")
+        .body(Body::from(
+            json!({"action":"set","metric":"energy","value":800,"complete":false}).to_string(),
+        ))
+        .unwrap();
+    assert_eq!(journal.clone().oneshot(edit).await.unwrap().status(), 200);
+    let mut body = daily();
+    for group in body["data"]["metrics"].as_array_mut().unwrap() {
+        group["data"][0]["date"] = json!("2024-10-27 00:00:00 +0100");
+    }
+    let upload = || post("a").header("X-Hindsight-Range", "default-daily");
+    body["data"]["metrics"][0]["data"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"date":"2024-10-29 00:00:00 +0000","qty":1}));
+    check(&receiver, upload(), body.to_string(), 204).await;
+    assert_eq!(read(&journal, previous).await["steps"]["complete"], false);
+    body["data"]["metrics"][0]["data"][1]["date"] = json!("2024-10-28 00:00:00 +0000");
+    check(
+        &receiver,
+        upload().header("X-Hindsight-Range", "other"),
+        body.to_string(),
+        204,
+    )
+    .await;
+    assert_eq!(read(&journal, previous).await["steps"]["complete"], false);
+    check(&receiver, upload(), body.to_string(), 204).await;
+    let saved = read(&journal, previous).await;
+    assert_eq!(saved["steps"]["complete"], true);
+    assert_eq!(saved["energy"]["source"], "manual");
+    assert_eq!(saved["energy"]["complete"], false);
+}
+
+#[tokio::test]
+async fn full_day_export_completes_only_matching_totals_in_the_same_batch() {
+    let mut settings = profiles();
+    for metric in ["protein", "caffeine"] {
+        settings[0][metric] = json!({"name":"Food log","alias":"log"});
+    }
+    let (_dir, receiver, journal) = configured(settings).await;
+    let previous = "/api/v1/days/2024-03-31/measurements";
+    let today = "/api/v1/days/2024-04-01/measurements";
+    let upload = || post("a").header("X-Hindsight-Range", "default-daily");
+    let mut body = daily();
+    let metrics = body["data"]["metrics"].as_array_mut().unwrap();
+    for (name, unit) in [("protein", "g"), ("caffeine", "mg")] {
+        let mut group = metrics[1].clone();
+        group["name"] = json!(name);
+        group["units"] = json!(unit);
+        metrics.push(group);
+    }
+    for group in metrics {
+        group["data"][0]["date"] = json!("2024-03-31 00:00:00 +0000");
+    }
+    check(&receiver, upload(), body.to_string(), 204).await;
+    let before = read(&journal, previous).await;
+    assert_eq!(before["steps"]["complete"], false);
+    body["data"]["metrics"][0]["data"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"date":"2024-04-01 00:00:00 +0100","qty":7}));
+    check(&receiver, post("a"), body.to_string(), 204).await;
+    assert_eq!(read(&journal, previous).await["energy"]["complete"], false);
+    body["data"]["metrics"][1]["data"][0]["qty"] = json!(900);
+    body["data"]["metrics"][2]["data"][0]["qty"] = json!(700);
+    body["data"]["metrics"][3]["data"] = json!([]);
+    for _ in 0..2 {
+        check(&receiver, upload(), body.to_string(), 204).await;
+    }
+    let after = read(&journal, previous).await;
+    assert_eq!(after["steps"]["id"], before["steps"]["id"]);
+    assert_eq!(after["steps"]["value"], 0);
+    assert_eq!(after["steps"]["complete"], true);
+    assert_eq!(after["energy"]["value"], 900.0);
+    assert_eq!(after["energy"]["complete"], true);
+    assert_eq!(after["protein"]["complete"], false);
+    assert_eq!(after["pending"].as_array().unwrap().len(), 1);
+    assert_eq!(after["caffeine"]["complete"], false);
+    assert_eq!(read(&journal, today).await["steps"]["complete"], false);
+    let report = read(
+        &journal,
+        "/api/v1/analytics?start=2024-03-31&end=2024-04-01",
+    )
+    .await;
+    assert_eq!(report["days"][0]["steps"]["complete"], true);
+    assert_eq!(report["days"][1]["steps"]["complete"], false);
+    body["data"]["metrics"][0]["data"][0]["qty"] = json!(12);
+    check(&receiver, upload(), body.to_string(), 204).await;
+    let corrected = read(&journal, previous).await;
+    assert_eq!(corrected["steps"], after["steps"]);
+    assert_eq!(corrected["pending"].as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
 async fn variable_step_labels_share_one_daily_total_only_when_enabled() {
     let mut body = daily();
     body["data"]["metrics"][0]["data"][0]["source"] = json!("Counter|Other");
