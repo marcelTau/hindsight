@@ -1,9 +1,10 @@
 use sqlx::{ConnectOptions, sqlite::SqliteConnectOptions};
 use std::{
     fs,
+    io::{ErrorKind, Write},
     os::unix::fs::{PermissionsExt, symlink},
     path::Path,
-    process::{Command, Output},
+    process::{Child, Command, Output, Stdio},
 };
 
 const ADOPT_OWNER: &str = include_str!("../migrations/008_adopt_owner.sql");
@@ -16,6 +17,157 @@ fn prepare(snapshot: &Path, destination: &Path) -> Output {
         .arg("Sample.Owner")
         .output()
         .unwrap()
+}
+
+fn enroll(directory: &Path, instance: &str, input: &[u8]) -> Child {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_hindsight"))
+        .arg("--enroll-owner-journal")
+        .arg(directory)
+        .arg(instance)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    if let Err(error) = child.stdin.take().unwrap().write_all(input) {
+        assert_eq!(error.kind(), ErrorKind::BrokenPipe);
+    }
+    child
+}
+
+#[tokio::test]
+async fn enrollment_checks_the_prepared_instance_and_saves_one_salted_verifier() {
+    use argon2::{
+        Argon2,
+        password_hash::{PasswordVerifier, phc::PasswordHash},
+    };
+
+    let workspace = tempfile::tempdir().unwrap();
+    let snapshot = workspace.path().join("backup.sqlite");
+    let journal = hindsight::open(&snapshot).await.unwrap();
+    sqlx::query("INSERT INTO days(day, note) VALUES ('2030-01-02', 'Paper stars')")
+        .execute(&journal)
+        .await
+        .unwrap();
+    journal.close().await;
+
+    let first = workspace.path().join("first");
+    let second = workspace.path().join("second");
+    assert!(prepare(&snapshot, &first).status.success());
+    assert!(prepare(&snapshot, &second).status.success());
+    let first_id = fs::read_to_string(first.join("instance-id")).unwrap();
+    let second_id = fs::read_to_string(second.join("instance-id")).unwrap();
+    assert_ne!(first_id, second_id);
+    let first_id = first_id.trim();
+    let second_id = second_id.trim();
+
+    // A directory made with hard links still shares the underlying database.
+    let linked = workspace.path().join("hard-link-copy");
+    fs::create_dir(&linked).unwrap();
+    fs::set_permissions(&linked, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::copy(second.join("instance-id"), linked.join("instance-id")).unwrap();
+    fs::hard_link(second.join("journal.sqlite"), linked.join("journal.sqlite")).unwrap();
+    assert!(
+        !enroll(
+            &linked,
+            second_id,
+            b"fictional lighthouse pass\nfictional lighthouse pass\n"
+        )
+        .wait_with_output()
+        .unwrap()
+        .status
+        .success()
+    );
+    fs::remove_file(linked.join("journal.sqlite")).unwrap();
+
+    let failures: &[(&str, &[u8])] = &[
+        (
+            second_id,
+            b"fictional lighthouse pass\nfictional lighthouse pass\n",
+        ),
+        (
+            first_id,
+            b"fictional lighthouse pass\nfictional mountain pass\n",
+        ),
+        (first_id, b"short word\nshort word\n"),
+    ];
+    for (instance, input) in failures {
+        let failure = enroll(&first, instance, input).wait_with_output().unwrap();
+        assert!(!failure.status.success());
+        assert!(failure.stdout.is_empty());
+    }
+
+    // Passing the right marker is insufficient if a different valid database
+    // has been placed beside it.
+    fs::copy(second.join("journal.sqlite"), first.join("journal.sqlite")).unwrap();
+    assert!(
+        !enroll(
+            &first,
+            first_id,
+            b"fictional lighthouse pass\nfictional lighthouse pass\n"
+        )
+        .wait_with_output()
+        .unwrap()
+        .status
+        .success()
+    );
+    let password_a = b"fictional lighthouse pass";
+    let password_b = b"fictional mountain pass";
+    let trial_a = enroll(
+        &second,
+        second_id,
+        b"fictional lighthouse pass\nfictional lighthouse pass\n",
+    );
+    let trial_b = enroll(
+        &second,
+        second_id,
+        b"fictional mountain pass\nfictional mountain pass\n",
+    );
+    let a = trial_a.wait_with_output().unwrap();
+    let b = trial_b.wait_with_output().unwrap();
+    assert_ne!(a.status.success(), b.status.success());
+    for output in [&a, &b] {
+        assert!(!String::from_utf8_lossy(&output.stdout).contains("fictional"));
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("fictional"));
+    }
+
+    let file = second.join("journal.sqlite");
+    let mut connection = SqliteConnectOptions::new()
+        .filename(&file)
+        .read_only(true)
+        .connect()
+        .await
+        .unwrap();
+    let state: (String, String, i64) = sqlx::query_as(
+        "SELECT state, password_verifier, credential_revision FROM accounts WHERE role = 'owner'",
+    )
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(state.0, "active");
+    assert_eq!(state.2, 1);
+    assert!(state.1.starts_with("$argon2id$v=19$m=19456,t=2,p=1$"));
+    let verifier = PasswordHash::new(&state.1).unwrap();
+    assert_eq!(
+        Argon2::default()
+            .verify_password(password_a, &verifier)
+            .is_ok(),
+        a.status.success()
+    );
+    assert_eq!(
+        Argon2::default()
+            .verify_password(password_b, &verifier)
+            .is_ok(),
+        b.status.success()
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("SELECT note FROM days WHERE account_id = 1")
+            .fetch_one(&mut connection)
+            .await
+            .unwrap(),
+        "Paper stars"
+    );
+    assert!(hindsight::open(&file).await.is_err());
 }
 
 #[tokio::test]

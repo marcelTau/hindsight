@@ -1,4 +1,5 @@
 mod owner_adoption;
+mod owner_enrollment;
 mod upload_tls;
 
 use axum::{
@@ -179,6 +180,21 @@ async fn main() -> Result<(), &'static str> {
         )
         .await?;
         println!("Prepared household journal. Instance ID: {instance}");
+        return Ok(());
+    }
+    if args
+        .first()
+        .is_some_and(|flag| flag == "--enroll-owner-journal")
+    {
+        let [_, directory, instance] = args.as_slice() else {
+            return Err("Usage: hindsight --enroll-owner-journal PREPARED_DIRECTORY INSTANCE_ID");
+        };
+        owner_enrollment::enroll(
+            std::path::Path::new(directory),
+            instance.to_str().ok_or("Invalid instance ID")?,
+        )
+        .await?;
+        println!("Owner password enrolled.");
         return Ok(());
     }
     let (bind, https) = listeners()?;
