@@ -325,7 +325,7 @@
           <div class="row-label">
             <h2><span class="swatch" style:background={row.color}></span>{row.name}</h2>
             {#if !row.marks && (relative || row.metric !== 'steps')}
-              <small>{relative ? '% change' : row.unit}</small>
+              <small>{relative ? '% change' : row.unit}{!relative && row.metric === 'weight' ? ' · zoomed scale' : ''}</small>
             {/if}
             {#if row.baseline?.value === null}
               <small class="baseline-warning">Baseline unavailable</small>

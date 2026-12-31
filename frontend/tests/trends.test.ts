@@ -137,10 +137,23 @@ test('trailing averages stay within the range and retain missing values', () => 
   }
 })
 
-test('bars start at zero and retain signed changes, fixed rating scales and outliers', () => {
+test('weight fits the visible readings with room above and below, including sparse ranges', () => {
+  const bounds = (values: (number | null)[]) => scaleBounds(values, 'weight', false)
+  assert.deepEqual(bounds([null, 70, 71, null]), { min: 69.9, max: 71.1, interval: .6 })
+  assert.deepEqual(bounds([70, 70, null]), { min: 69.8, max: 70.2, interval: .2 })
+  assert.deepEqual(bounds([null, 70]), bounds([70, 70]))
+  assert.deepEqual(bounds([null]), { min: 0, max: 2, interval: 1 })
+  assert.equal(bounds([0, 1]).min, 0)
+  const narrow = bounds([70.02, null, 70.12])
+  assert.ok(narrow.min < 70.02 && narrow.max > 70.12 && narrow.max - narrow.min < .45)
+  const wide = bounds([62.1, 70.02, 80.5])
+  assert.ok(wide.min <= 62.1 - 1.84 && wide.max >= 80.5 + 1.84)
+})
+
+test('other bars start at zero and retain signed changes, fixed rating scales and outliers', () => {
   assert.deepEqual(scaleBounds([1, 10], 'happiness', false), { min: 0, max: 10, interval: 5 })
   assert.deepEqual(scaleBounds([0, 100], undefined, false), { min: 0, max: 100, interval: 50 })
-  for (const metric of ['steps', 'energy', 'protein', 'caffeine', 'weight'] as const) {
+  for (const metric of ['steps', 'energy', 'protein', 'caffeine'] as const) {
     for (const readings of [[77, 77], [2380, 2400], [0, 5500]]) {
       const bounds = scaleBounds(readings, metric, false)
       assert.equal(bounds.min, 0)

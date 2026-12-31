@@ -17,6 +17,7 @@
   const left = 52
   const right = 16
   const compact = Intl.NumberFormat('en-GB', { notation: 'compact', maximumFractionDigits: 1 })
+  const kilograms = Intl.NumberFormat('en-GB', { maximumFractionDigits: 2 })
   const decimals = Intl.NumberFormat('en-GB', { maximumFractionDigits: 1 })
   use([GridComponent, BarChart, SVGRenderer])
 
@@ -66,10 +67,12 @@
       yAxis: {
         type: 'value',
         ...bounds,
+        startValue: bounds.min > 0 ? bounds.min : 0,
         show: !marks,
         axisLabel: {
           color: palette.text,
           formatter: (value: number) => {
+            if (!relative && metric === 'weight') return kilograms.format(value)
             const fallback = Math.abs(value) >= 1000 ? compact : decimals
             const formatted = formatMetric(value, relative ? undefined : metric, fallback)
             return relative || !metric ? formatted + '%' : formatted
