@@ -137,17 +137,16 @@ test('trailing averages stay within the range and retain missing values', () => 
   }
 })
 
-test('weight fits the visible readings with room above and below, including sparse ranges', () => {
+test('weight rounds padded limits outwards to whole kilograms', () => {
   const bounds = (values: (number | null)[]) => scaleBounds(values, 'weight', false)
-  assert.deepEqual(bounds([null, 70, 71, null]), { min: 69.9, max: 71.1, interval: .6 })
-  assert.deepEqual(bounds([70, 70, null]), { min: 69.8, max: 70.2, interval: .2 })
+  assert.deepEqual(bounds([null, 70, 71, null]), { min: 69, max: 72, interval: 1.5 })
+  assert.deepEqual(bounds([70, 70, null]), { min: 69, max: 71, interval: 1 })
   assert.deepEqual(bounds([null, 70]), bounds([70, 70]))
   assert.deepEqual(bounds([null]), { min: 0, max: 2, interval: 1 })
   assert.equal(bounds([0, 1]).min, 0)
-  const narrow = bounds([70.02, null, 70.12])
-  assert.ok(narrow.min < 70.02 && narrow.max > 70.12 && narrow.max - narrow.min < .45)
-  const wide = bounds([62.1, 70.02, 80.5])
-  assert.ok(wide.min <= 62.1 - 1.84 && wide.max >= 80.5 + 1.84)
+  assert.deepEqual(bounds([70.4, null, 70.6]), { min: 70, max: 71, interval: .5 })
+  assert.deepEqual(bounds([62.1, 70.02, 80.5]), { min: 60, max: 83, interval: 11.5 })
+  assert.deepEqual(bounds([60, 70]), { min: 59, max: 71, interval: 6 })
 })
 
 test('other bars start at zero and retain signed changes, fixed rating scales and outliers', () => {
