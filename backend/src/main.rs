@@ -1,3 +1,4 @@
+mod owner_adoption;
 mod upload_tls;
 
 use axum::{
@@ -154,12 +155,31 @@ async fn snapshot(directory: &std::path::Path) -> Result<(), Box<dyn std::error:
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), &'static str> {
-    if let [flag, destination] = env::args_os().skip(1).collect::<Vec<_>>().as_slice()
+    let args = env::args_os().skip(1).collect::<Vec<_>>();
+    if let [flag, destination] = args.as_slice()
         && flag == "--snapshot"
     {
         return snapshot(std::path::Path::new(destination))
             .await
             .map_err(|_| "Cannot create verified snapshot");
+    }
+    if args
+        .first()
+        .is_some_and(|flag| flag == "--prepare-owner-journal")
+    {
+        let [_, source, destination, owner] = args.as_slice() else {
+            return Err(
+                "Usage: hindsight --prepare-owner-journal SNAPSHOT NEW_DIRECTORY OWNER_LOGIN",
+            );
+        };
+        let instance = owner_adoption::prepare(
+            std::path::Path::new(source),
+            std::path::Path::new(destination),
+            owner.to_str().ok_or("Invalid owner login")?,
+        )
+        .await?;
+        println!("Prepared household journal. Instance ID: {instance}");
+        return Ok(());
     }
     let (bind, https) = listeners()?;
     let path = database_path().map_err(|_| "Cannot prepare local storage")?;

@@ -1,4 +1,202 @@
+use sqlx::{ConnectOptions, sqlite::SqliteConnectOptions};
+use std::{
+    fs,
+    os::unix::fs::{PermissionsExt, symlink},
+    path::Path,
+    process::{Command, Output},
+};
+
 const ADOPT_OWNER: &str = include_str!("../migrations/008_adopt_owner.sql");
+
+fn prepare(snapshot: &Path, destination: &Path) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_hindsight"))
+        .arg("--prepare-owner-journal")
+        .arg(snapshot)
+        .arg(destination)
+        .arg("Sample.Owner")
+        .output()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn command_prepares_a_new_verified_copy_without_enabling_it() {
+    let workspace = tempfile::tempdir().unwrap();
+    let snapshot = workspace.path().join("backup #?%.sqlite");
+    let journal = hindsight::open(&snapshot).await.unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO days(day, note, happiness) VALUES ('2030-01-02', 'Paper stars', 7);
+         INSERT INTO measurements(day, metric, amount, unit, source, state)
+             VALUES ('2030-01-02', 'steps', 0, 'steps', 'sample', 'current');
+         INSERT INTO events(id, kind, label, start_day)
+             VALUES (31, 'event', 'Removed fixture', '2030-01-02');
+         DELETE FROM events WHERE id = 31;",
+    )
+    .execute(&journal)
+    .await
+    .unwrap();
+    journal.close().await;
+    let original = fs::read(&snapshot).unwrap();
+    let destination = workspace.path().join("prepared");
+    let result = prepare(&snapshot, &destination);
+    assert!(result.status.success(), "{result:?}");
+    assert!(result.stderr.is_empty());
+
+    let prepared = destination.join("journal.sqlite");
+    let identity = destination.join("instance-id");
+    for (path, mode) in [
+        (&destination, 0o700),
+        (&prepared, 0o600),
+        (&identity, 0o600),
+    ] {
+        assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, mode);
+    }
+    let instance = fs::read_to_string(&identity).unwrap();
+    assert_eq!(instance.trim().len(), 32);
+    assert_eq!(
+        String::from_utf8(result.stdout).unwrap(),
+        format!("Prepared household journal. Instance ID: {instance}")
+    );
+    let mut copy = SqliteConnectOptions::new()
+        .filename(&prepared)
+        .read_only(true)
+        .connect()
+        .await
+        .unwrap();
+    let marker: (String, i64) =
+        sqlx::query_as("SELECT instance_id, owner_id FROM household_instance")
+            .fetch_one(&mut copy)
+            .await
+            .unwrap();
+    assert_eq!(marker, (instance.trim().to_owned(), 1));
+    let day: (String, String, Option<String>, String, i64) = sqlx::query_as(
+        "SELECT login, state, password_verifier, note, total
+         FROM accounts
+         JOIN days ON days.account_id = accounts.id
+         JOIN steps ON steps.account_id = days.account_id AND steps.day = days.day",
+    )
+    .fetch_one(&mut copy)
+    .await
+    .unwrap();
+    assert_eq!(
+        day,
+        (
+            "sample.owner".into(),
+            "pending".into(),
+            None,
+            "Paper stars".into(),
+            0
+        )
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("PRAGMA user_version")
+            .fetch_one(&mut copy)
+            .await
+            .unwrap(),
+        8
+    );
+    assert!(!prepare(&snapshot, &destination).status.success());
+    assert_eq!(fs::read_to_string(identity).unwrap(), instance);
+    assert_eq!(fs::read(&snapshot).unwrap(), original);
+    assert!(hindsight::open(&prepared).await.is_err());
+}
+
+#[tokio::test]
+async fn command_can_prepare_a_journal_that_has_never_had_timeline_events() {
+    let workspace = tempfile::tempdir().unwrap();
+    let snapshot = workspace.path().join("backup.sqlite");
+    let journal = hindsight::open(&snapshot).await.unwrap();
+    sqlx::query("INSERT INTO days(day, note) VALUES ('2030-01-02', 'Paper stars')")
+        .execute(&journal)
+        .await
+        .unwrap();
+    assert!(
+        sqlx::query("SELECT seq FROM sqlite_sequence WHERE name = 'events'")
+            .fetch_optional(&journal)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    journal.close().await;
+    for sidecar in [
+        "backup.sqlite-journal",
+        "backup.sqlite-wal",
+        "backup.sqlite-shm",
+    ] {
+        let destination = workspace.path().join(sidecar);
+        assert!(!prepare(&snapshot, &destination).status.success());
+        assert!(!destination.exists());
+    }
+    let destination = workspace.path().join("prepared");
+    let result = prepare(&snapshot, &destination);
+    assert!(result.status.success(), "{result:?}");
+    assert!(destination.join("instance-id").exists());
+}
+
+#[tokio::test]
+async fn command_refuses_aliases_sidecars_and_unsupported_snapshots() {
+    let workspace = tempfile::tempdir().unwrap();
+    let snapshot = workspace.path().join("backup.sqlite");
+    let journal = hindsight::open(&snapshot).await.unwrap();
+    sqlx::query("PRAGMA user_version = 6")
+        .execute(&journal)
+        .await
+        .unwrap();
+    journal.close().await;
+    let original = fs::read(&snapshot).unwrap();
+    let alias = workspace.path().join("alias.sqlite");
+    let destination = workspace.path().join("prepared");
+    symlink(&snapshot, &alias).unwrap();
+    assert!(!prepare(&alias, &destination).status.success());
+    assert!(!destination.exists());
+    let sidecar = workspace.path().join("backup.sqlite-wal");
+    fs::write(&sidecar, "fictional").unwrap();
+    assert!(!prepare(&snapshot, &destination).status.success());
+    assert!(!destination.exists());
+    fs::remove_file(sidecar).unwrap();
+    assert!(!prepare(&snapshot, &destination).status.success());
+    assert!(!destination.join("instance-id").exists());
+    assert_eq!(fs::read(snapshot).unwrap(), original);
+}
+
+#[tokio::test]
+async fn command_keeps_failed_preparation_unmarked() {
+    let workspace = tempfile::tempdir().unwrap();
+    let snapshot = workspace.path().join("backup.sqlite");
+    let journal = hindsight::open(&snapshot).await.unwrap();
+    journal.close().await;
+    let destination = workspace.path().join("empty-attempt");
+    assert!(!prepare(&snapshot, &destination).status.success());
+    assert!(!destination.join("instance-id").exists());
+
+    let journal = hindsight::open(&snapshot).await.unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO days(day, note) VALUES ('2030-01-02', 'Paper stars');
+         CREATE TABLE unexpected (body TEXT);",
+    )
+    .execute(&journal)
+    .await
+    .unwrap();
+    journal.close().await;
+    let original = fs::read(&snapshot).unwrap();
+    let destination = workspace.path().join("unexpected-schema-attempt");
+    assert!(!prepare(&snapshot, &destination).status.success());
+    assert!(!destination.join("instance-id").exists());
+    assert_eq!(fs::read(&snapshot).unwrap(), original);
+
+    let journal = hindsight::open(&snapshot).await.unwrap();
+    sqlx::raw_sql(
+        "DROP TABLE unexpected; ALTER TABLE days ADD COLUMN account_id INTEGER DEFAULT 17;",
+    )
+    .execute(&journal)
+    .await
+    .unwrap();
+    journal.close().await;
+    let original = fs::read(&snapshot).unwrap();
+    let destination = workspace.path().join("unexpected-column-attempt");
+    assert!(!prepare(&snapshot, &destination).status.success());
+    assert!(!destination.join("instance-id").exists());
+    assert_eq!(fs::read(snapshot).unwrap(), original);
+}
 
 #[tokio::test]
 async fn adoption_preserves_the_legacy_journal_and_scopes_owned_keys() {
