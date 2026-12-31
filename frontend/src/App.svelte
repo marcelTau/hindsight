@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { appearance, applyAppearance, rememberAppearance } from './lib/appearance.svelte.ts'
   import { onMount, tick } from 'svelte'
   import { route, trackLink, weekStart } from './lib/navigation.ts'
   import { request } from './lib/live.ts'
@@ -195,6 +196,7 @@
     }
   }
 
+  $effect.pre(applyAppearance)
   onMount(() => { navigate(false) })
 </script>
 
@@ -210,6 +212,12 @@
     <a href={trackLink(selected, trendReturn)} aria-current={!analytics ? 'page' : undefined}>Track</a>
     <a href={trendReturn ?? reviewLink(start, applied)} aria-current={analytics ? 'page' : undefined}>Analytics</a>
   </nav>
+  <select class="appearance" aria-label="Appearance" title="Appearance"
+    value={appearance.mode} onchange={event => rememberAppearance(event.currentTarget.value)}>
+    <option value="system">System</option>
+    <option value="light">Light</option>
+    <option value="dark">Dark</option>
+  </select>
 </header>
 
 <main>

@@ -2,6 +2,8 @@
 
 Hindsight is a single-user journal for Linux. Record a note, a happiness score from 1 to 10 or a daily step total. The weekly review compares average scores above and below a step threshold. A total equal to the threshold goes into the higher group. A recorded zero counts. Days missing a score or a step total appear under **Excluded**.
 
+The **Appearance** selector in the header follows your system by default. Choose Light or Dark to override it. The preference stays in this browser when local storage is available.
+
 **Track** opens on today’s local date. Choose a date to revisit a day. Drafts stay in this tab while you switch days or pages. Choose **Save entry** and wait for **Saved.** before refreshing or closing the tab. If a save fails, keep the page open and retry with the server running.
 
 **Measurements** shows steps, weight, calories (kcal), protein (g) and caffeine (mg) on Track. Choose any of them in Analytics → Trends. Steps are read-only on Track. Saving an entry leaves imported totals unchanged. Use Add to record other measurements separately from the journal draft.

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { chartColors } from './appearance.svelte.ts'
   import type { Definition } from './journal.ts'
   import { request } from './live.ts'
   import { trackLink } from './navigation.ts'
@@ -10,6 +11,7 @@
     type Bucket, type Coverage, type Metric, type Snapshot, type TrendDay, type TrendRoute,
   } from './trends.ts'
 
+  const palette = $derived(chartColors())
   let { view, today, heading = $bindable() }: {
     view: TrendRoute, today: string, heading?: HTMLHeadingElement,
   } = $props()
@@ -58,11 +60,11 @@
   const absent = $derived(display ? view.habits.filter(id => !habits.some(habit => habit.id === id)) : [])
   const selections = $derived([
     ...view.metrics.map(metric => ({
-      key: metric, ...metrics[metric], metric, habit: undefined,
+      key: metric, ...metrics[metric], color: palette[metric], metric, habit: undefined,
       summarize: (days: TrendDay[]) => metricCoverage(days, metric),
     })),
     ...habits.map(habit => ({
-      key: habit.id, name: habit.name, color: '#65528b', unit: '% checked',
+      key: habit.id, name: habit.name, color: palette.habit, unit: '% checked',
       metric: undefined, habit,
       summarize: (days: TrendDay[]) => habitCoverage(days, habit),
     })),
@@ -233,7 +235,7 @@
       {#each Object.entries(metrics) as [key, metric] (key)}
         <button type="button" aria-pressed={view.metrics.includes(key as Metric)}
           onclick={() => navigate({ ...view, metrics: toggle(view.metrics, key as Metric) })}>
-          <span class="swatch" style:background={metric.color}></span>{metric.name}
+          <span class="swatch" style:background={palette[key as Metric]}></span>{metric.name}
         </button>
       {/each}
     </div>
@@ -242,7 +244,7 @@
         {#each display.habits as habit (habit.id)}
           <button type="button" aria-pressed={view.habits.includes(habit.id)}
             onclick={() => navigate({ ...view, habits: toggle(view.habits, habit.id) })}>
-            <span class="swatch habit"></span>{habit.name}
+            <span class="swatch" style:background={palette.habit}></span>{habit.name}
           </button>
         {/each}
       </div>
@@ -459,13 +461,13 @@
     <div class="legend" aria-label="Chart key" role="group">
       <ul>
         {#if hasMeasurements}
-          <li><span class="key-mark bar" aria-hidden="true"></span>{monthly ? 'Monthly average' : windowSize ? 'Trailing average' : 'Daily reading'}</li>
-          {#if hasZero}<li><span class="key-mark zero" aria-hidden="true"></span>Zero</li>{/if}
+          <li><span class="key-mark bar" style:background={palette.happiness} aria-hidden="true"></span>{monthly ? 'Monthly average' : windowSize ? 'Trailing average' : 'Daily reading'}</li>
+          {#if hasZero}<li><span class="key-mark zero" style:background={palette.happiness} aria-hidden="true"></span>Zero</li>{/if}
         {/if}
         {#if dailyHabits}
-          <li><span class="key-mark checked" aria-hidden="true"></span>{habitLabels.checked}</li>
-          <li><span class="key-mark unchecked" aria-hidden="true"></span>{habitLabels.unchecked}</li>
-          <li><span class="key-mark inactive" aria-hidden="true"></span>{habitLabels.inactive}</li>
+          <li><span class="key-mark checked" style:background={palette.habit} aria-hidden="true"></span>{habitLabels.checked}</li>
+          <li><span class="key-mark unchecked" style:background={palette.no} aria-hidden="true"></span>{habitLabels.unchecked}</li>
+          <li><span class="key-mark inactive" style:background={palette.inactive} aria-hidden="true"></span>{habitLabels.inactive}</li>
         {/if}
       </ul>
       {#if hasMeasurements}
@@ -483,14 +485,13 @@
   .controls { display: grid; justify-items: start; gap: 12px; }
   .pills, .custom, .timeline-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
   .pills button { padding: 6px 12px; min-height: 36px; border-radius: 20px; overflow-wrap: anywhere; }
-  .pills button[aria-pressed=true] { border-color: #709b8e; background: #e2ede6; color: #124a3f; }
-  .pills button[aria-pressed=false] { color: #54645f; }
+  .pills button[aria-pressed=true] { border-color: #709b8e; background: var(--hover); color: var(--green); }
+  .pills button[aria-pressed=false] { color: var(--muted); }
   .series button { display: inline-flex; align-items: baseline; gap: 6px; min-width: 0; text-align: left; }
   .swatch { display: inline-block; flex: 0 0 8px; width: 8px; height: 8px; border-radius: 50%; }
   .series button[aria-pressed=false] .swatch { opacity: .46; }
-  .swatch.habit { background: #65528b; }
   .custom label { display: flex; align-items: center; gap: 6px; }
-  .timeline, .detail { background: #fff; border: var(--rule); border-radius: 12px; }
+  .timeline, .detail { background: var(--surface); border: var(--rule); border-radius: 12px; }
   .timeline-head, .trend-row, .legend, .detail { padding-inline: clamp(10px, 2vw, 22px); }
   .timeline-head { padding-block: 10px; }
   .display-controls { display: grid; gap: 8px; padding: 10px clamp(10px, 2vw, 22px); border-bottom: var(--rule); }
@@ -508,16 +509,15 @@
   .row-label h2 { display: flex; align-items: baseline; gap: 6px; }
   .row-label { padding-block: 7px; }
   .row-label small { display: block; }
-  .baseline-warning { color: #8a431d; }
+  .baseline-warning { color: var(--warm); }
   .legend { display: grid; gap: 6px; }
   .legend ul { display: flex; flex-wrap: wrap; gap: 6px 16px; padding: 0; margin: 0; list-style: none; }
   .legend li { display: inline-flex; align-items: center; gap: 6px; font-size: .85rem; }
-  .key-mark { display: inline-block; flex: none; background: #166557; }
+  .key-mark { display: inline-block; flex: none; }
   .key-mark.bar { width: 7px; height: 11px; }
-  .key-mark.checked { width: 9px; height: 14px; background: #65528b; }
-  .key-mark.unchecked { width: 9px; height: 6px; background: #b46946; }
+  .key-mark.checked { width: 9px; height: 14px; }
+  .key-mark.unchecked { width: 9px; height: 6px; }
   .key-mark.zero, .key-mark.inactive { width: 9px; height: 2px; }
-  .key-mark.inactive { background: #778781; }
   .coverage { margin-top: 12px; }
   .coverage summary { cursor: pointer; color: var(--green); font-size: .85rem; font-weight: 600; }
   .detail { min-width: 0; padding-block: 14px; }
