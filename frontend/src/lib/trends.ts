@@ -225,10 +225,9 @@ export function scaleBounds(values: (number | null)[], metric: Metric | undefine
     // Keep at least 400 g in view so a flat series or rounding noise stays readable.
     const range = high - low
     const margin = Math.max(range * .1, (.4 - range) / 2)
-    // Round outwards in 20 g units so the middle tick also fits two decimals.
-    const lower = Math.max(0, Math.floor((low - margin) * 50))
-    const upper = Math.max(lower + 20, Math.ceil((high + margin) * 50))
-    return { min: lower / 50, max: upper / 50, interval: (upper - lower) / 100 }
+    const min = Math.max(0, Math.floor(low - margin))
+    const max = Math.ceil(high + margin)
+    return { min, max, interval: (max - min) / 2 }
   }
   const padding = Math.max(0, minimumSpan - (high - low)) / 2
   const min = relative ? Math.min(0, low - padding) : 0
