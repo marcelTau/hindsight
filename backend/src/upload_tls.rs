@@ -1,10 +1,11 @@
-//! Only the import router is served here. Docker publishes this port on one
-//! private host address. Check the original TCP peer before negotiating TLS.
+//! HTTPS listeners for uploads and the loopback sign-in preview.
+//! Check the original TCP peer before negotiating TLS.
 use axum::serve::Listener;
 use std::{
     env, fs, io,
     net::{IpAddr, Ipv4Addr, SocketAddr},
     os::unix::fs::PermissionsExt,
+    path::Path,
     sync::Arc,
     time::Duration,
 };
@@ -16,12 +17,14 @@ use tokio_rustls::{
     TlsAcceptor,
     rustls::{
         ServerConfig,
-        pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject},
+        client::verify_server_name,
+        pki_types::{CertificateDer, PrivateKeyDer, ServerName, pem::PemObject},
+        server::ParsedCertificate,
     },
     server::TlsStream,
 };
 
-pub struct UploadListener {
+pub struct TlsListener {
     tcp: TcpListener,
     peer: Ipv4Addr,
     tls: TlsAcceptor,
@@ -32,7 +35,7 @@ fn private(value: &str) -> Option<Ipv4Addr> {
     (addr.is_private() || addr.is_loopback()).then_some(addr)
 }
 
-fn tls_config(chain: &str, key: &str) -> Option<ServerConfig> {
+fn tls_config(chain: &Path, key: &Path, name: Option<ServerName<'_>>) -> Option<ServerConfig> {
     let meta = fs::symlink_metadata(key).ok()?;
     if !meta.is_file() || meta.permissions().mode() & 0o077 != 0 {
         return None;
@@ -41,6 +44,10 @@ fn tls_config(chain: &str, key: &str) -> Option<ServerConfig> {
         .ok()?
         .collect::<Result<Vec<_>, _>>()
         .ok()?;
+    if let Some(name) = name {
+        let leaf = ParsedCertificate::try_from(certificates.first()?).ok()?;
+        verify_server_name(&leaf, &name).ok()?;
+    }
     let key = PrivateKeyDer::from_pem_file(key).ok()?;
     ServerConfig::builder()
         .with_no_client_auth()
@@ -48,7 +55,7 @@ fn tls_config(chain: &str, key: &str) -> Option<ServerConfig> {
         .ok()
 }
 
-pub async fn listen() -> Result<UploadListener, &'static str> {
+pub async fn listen() -> Result<TlsListener, &'static str> {
     // The host address is applied by Compose, outside the container.
     let address = |name| {
         env::var(name)
@@ -58,19 +65,33 @@ pub async fn listen() -> Result<UploadListener, &'static str> {
     };
     address("HINDSIGHT_UPLOAD_BIND")?;
     let peer = address("HINDSIGHT_UPLOAD_PEER")?;
-    let config = tls_config("/run/chain.pem", "/run/key.pem")
+    let config = tls_config(Path::new("/run/chain.pem"), Path::new("/run/key.pem"), None)
         .ok_or("Invalid upload certificate or private key")?;
     let tcp = TcpListener::bind(("0.0.0.0", 3443))
         .await
         .map_err(|_| "Cannot bind HTTPS uploads")?;
-    Ok(UploadListener {
+    Ok(TlsListener {
         tcp,
         peer,
         tls: TlsAcceptor::from(Arc::new(config)),
     })
 }
 
-impl Listener for UploadListener {
+pub async fn listen_preview(chain: &Path, key: &Path) -> Result<TlsListener, &'static str> {
+    let loopback = Ipv4Addr::LOCALHOST;
+    let config = tls_config(chain, key, Some(ServerName::from(IpAddr::V4(loopback))))
+        .ok_or("Invalid sign-in preview certificate or private key")?;
+    let tcp = TcpListener::bind((loopback, 0))
+        .await
+        .map_err(|_| "Cannot bind sign-in preview")?;
+    Ok(TlsListener {
+        tcp,
+        peer: loopback,
+        tls: TlsAcceptor::from(Arc::new(config)),
+    })
+}
+
+impl Listener for TlsListener {
     type Io = TlsStream<TcpStream>;
     type Addr = SocketAddr;
 

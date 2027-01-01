@@ -156,9 +156,12 @@ SQLite stores the journal at `~/.local/share/hindsight/journal.sqlite`. Keep you
 * **Online backup** for a native schema 7 journal with the current binary uses `hindsight --snapshot /absolute/path/to/new-directory`. Choose a fresh directory under an existing private parent outside the checkout. The command reads committed data, checks SQLite integrity and foreign keys, and exits without starting a server. Only keep the result on success. The database is unencrypted. Preserve a separate protected copy away from this disk.
 * **Rehearse household preparation** with `hindsight --prepare-owner-journal /absolute/path/to/snapshot/journal.sqlite /absolute/path/to/new-directory sample-owner`. Use a verified standalone schema 7 snapshot and a fresh destination outside the checkout. The command reads the snapshot, migrates a separate copy, and checks legacy row parity and ownership before writing the instance marker. It exits without starting a server. The staged owner starts pending. Keep the original snapshot and the prepared directory private. If preparation fails, keep the original snapshot and choose a new destination for the next attempt.
 
+* **Back up** after stopping the server. If SQLite sidecar files such as `journal.sqlite-journal` or `journal.sqlite-wal` remain, preserve the entire directory and resolve recovery before copying the database alone. Otherwise copy `journal.sqlite` to a new file in private storage with permissions 0600.
+* **Restore** with the server stopped. Move the current journal directory aside, recreate it with permissions 0700 and copy the backup into it as `journal.sqlite` with permissions 0600. Restart, reopen a known date and check the weekly review before discarding the previous copy.
+
 ### Enroll the staged household owner
 
-Use `hindsight --enroll-owner-journal` with the prepared directory and the instance ID printed during preparation. Keep that ID independently of the directory so you can confirm you’re enrolling the intended copy. The command accepts two matching password lines over standard input, saves an Argon2id verifier and refuses to replace credentials once enrolled. Use at least 15 characters. This remains an offline rehearsal until household sign-in is available.
+Use `hindsight --enroll-owner-journal` with the prepared directory and the instance ID printed during preparation. Keep that ID independently of the directory so you can confirm you’re enrolling the intended copy. The command accepts two matching password lines over standard input, saves an Argon2id verifier and refuses to replace credentials once enrolled. Use at least 15 characters.
 
 From a Bash terminal, set the directory and replace the instance ID placeholder. The prompts below hide both password entries.
 
@@ -174,7 +177,16 @@ From a Bash terminal, set the directory and replace the instance ID placeholder.
     hindsight --enroll-owner-journal /absolute/path/to/prepared-directory INSTANCE_ID
 )
 ```
-* **Back up** after stopping the server. If SQLite sidecar files such as `journal.sqlite-journal` or `journal.sqlite-wal` remain, preserve the entire directory and resolve recovery before copying the database alone. Otherwise copy `journal.sqlite` to a new file in private storage with permissions 0600.
-* **Restore** with the server stopped. Move the current journal directory aside, recreate it with permissions 0700 and copy the backup into it as `journal.sqlite` with permissions 0600. Restart, reopen a known date and check the weekly review before discarding the previous copy.
+
+### Preview household sign-in on loopback
+
+Use a prepared, enrolled rehearsal directory with fictional entries and its independently recorded instance ID. Provide a browser-trusted server certificate with an IP subject alternative name for `127.0.0.1`, its PEM chain and the matching PEM private key with permissions 0600. Keep these files outside the checkout. This example assumes your browser already trusts the issuing CA.
+
+```sh
+hindsight --household-signin-preview /absolute/path/to/prepared-directory INSTANCE_ID \
+  /absolute/path/to/chain.pem /absolute/path/to/key.pem
+```
+
+Run one preview at a time in a dedicated browser profile. HTTPS cookies for `127.0.0.1` are shared across ports. Open the printed HTTPS address on the same computer. Verify the connection is trusted before entering the rehearsal credentials. Sign in, reload to check the session and use **Sign out**. The preview runs on a fresh loopback port and serves the sign-in screen and session endpoints only. Stop it with Ctrl+C.
 
 Use invented data in tests, screenshots and bug reports. See [Contributing](CONTRIBUTING.md) for the branch and review workflow.

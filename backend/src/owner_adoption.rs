@@ -53,20 +53,9 @@ pub async fn prepare(
         return Err("Use a new directory under a canonical parent outside the checkout");
     }
     validate_snapshot_path(&source, destination)?;
-    let login = owner.to_ascii_lowercase();
-    if login.len() > 64
-        || !login
-            .as_bytes()
-            .first()
-            .is_some_and(u8::is_ascii_alphanumeric)
-        || !login
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-    {
-        return Err(
-            "Use an owner login of 1 to 64 ASCII letters, digits, dots, underscores or hyphens, starting with a letter or digit",
-        );
-    }
+    let login = canonical_login(owner).ok_or(
+        "Use an owner login of 1 to 64 ASCII letters, digits, dots, underscores or hyphens, starting with a letter or digit",
+    )?;
     let instance = random_id()?;
     let account_key = random_id()?;
     fs::DirBuilder::new()
@@ -77,6 +66,18 @@ pub async fn prepare(
         .await
         .map_err(|_| "Cannot verify prepared journal. Use a new destination for another attempt")?;
     Ok(instance)
+}
+
+pub(crate) fn canonical_login(value: &str) -> Option<String> {
+    (value.len() <= 64
+        && value
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphanumeric)
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)))
+    .then(|| value.to_ascii_lowercase())
 }
 
 fn validate_snapshot_path(path: &Path, destination: &Path) -> Result<(), &'static str> {

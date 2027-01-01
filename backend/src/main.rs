@@ -1,3 +1,5 @@
+mod auth_preview;
+mod household_auth;
 mod owner_adoption;
 mod owner_enrollment;
 mod upload_tls;
@@ -196,6 +198,23 @@ async fn main() -> Result<(), &'static str> {
         .await?;
         println!("Owner password enrolled.");
         return Ok(());
+    }
+    if args
+        .first()
+        .is_some_and(|flag| flag == "--household-signin-preview")
+    {
+        let [_, directory, instance, cert, key] = args.as_slice() else {
+            return Err(
+                "Usage: hindsight --household-signin-preview PREPARED_DIRECTORY INSTANCE_ID CERT_PEM KEY_PEM",
+            );
+        };
+        return auth_preview::serve(
+            std::path::Path::new(directory),
+            instance.to_str().ok_or("Invalid instance ID")?,
+            std::path::Path::new(cert),
+            std::path::Path::new(key),
+        )
+        .await;
     }
     let (bind, https) = listeners()?;
     let path = database_path().map_err(|_| "Cannot prepare local storage")?;

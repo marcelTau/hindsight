@@ -17,7 +17,10 @@ const PENDING_OWNER: &str = "role = 'owner' AND state = 'pending'
     AND id IN (SELECT owner_id FROM household_instance WHERE singleton = 1 AND instance_id = ?)
     AND (SELECT user_version FROM pragma_user_version) = 8";
 
-pub async fn enroll(directory: &Path, expected_instance: &str) -> Result<(), &'static str> {
+pub(crate) fn prepared_options(
+    directory: &Path,
+    expected_instance: &str,
+) -> Result<SqliteConnectOptions, &'static str> {
     if expected_instance.len() != 32
         || !expected_instance
             .bytes()
@@ -43,11 +46,15 @@ pub async fn enroll(directory: &Path, expected_instance: &str) -> Result<(), &'s
         return Err("Prepared journal does not match the expected instance");
     }
 
-    let mut connection = SqliteConnectOptions::new()
+    Ok(SqliteConnectOptions::new()
         .filename(journal)
         .create_if_missing(false)
         .foreign_keys(true)
-        .pragma("trusted_schema", "OFF")
+        .pragma("trusted_schema", "OFF"))
+}
+
+pub async fn enroll(directory: &Path, expected_instance: &str) -> Result<(), &'static str> {
+    let mut connection = prepared_options(directory, expected_instance)?
         .connect()
         .await
         .map_err(|_| "Cannot open prepared journal")?;
@@ -123,12 +130,16 @@ fn read_verifier() -> Result<String, &'static str> {
             "Use at least 15 characters, at most 1024 UTF-8 bytes, and no control characters",
         );
     }
+    make_verifier(password.as_bytes())
+}
+
+pub(crate) fn make_verifier(password: &[u8]) -> Result<String, &'static str> {
     // OWASP's baseline Argon2id parameters. The verifier includes the
     // algorithm, version, parameters and randomly generated salt.
     let params =
         Params::new(19 * 1024, 2, 1, None).map_err(|_| "Cannot set password parameters")?;
     Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
-        .hash_password(password.as_bytes())
+        .hash_password(password)
         .map(|verifier| verifier.to_string())
         .map_err(|_| "Cannot create password verifier")
 }
