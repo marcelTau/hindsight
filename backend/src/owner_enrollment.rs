@@ -122,15 +122,18 @@ fn read_verifier() -> Result<String, &'static str> {
     if confirmation.contains('\n') || password != confirmation {
         return Err("Passwords do not match");
     }
-    if password.chars().count() < 15
-        || password.len() > MAX_PASSWORD_BYTES
-        || password.chars().any(char::is_control)
-    {
+    if !valid_new_password(password) {
         return Err(
             "Use at least 15 characters, at most 1024 UTF-8 bytes, and no control characters",
         );
     }
     make_verifier(password.as_bytes())
+}
+
+pub(crate) fn valid_new_password(password: &str) -> bool {
+    password.len() <= MAX_PASSWORD_BYTES
+        && password.chars().count() >= 15
+        && !password.chars().any(char::is_control)
 }
 
 pub(crate) fn make_verifier(password: &[u8]) -> Result<String, &'static str> {

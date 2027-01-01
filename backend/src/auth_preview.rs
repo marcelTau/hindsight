@@ -1,4 +1,5 @@
 //! An opt-in browser surface for an explicitly selected household journal.
+use crate::household_auth::Preview;
 use axum::{
     body::Body,
     extract::{Request, State},
@@ -8,7 +9,7 @@ use axum::{
     routing::get,
     serve::Listener,
 };
-use std::path::Path;
+use std::{borrow::Cow, path::Path};
 
 const PAGE: &str = r#"<!doctype html>
 <html lang="en">
@@ -36,6 +37,46 @@ const PAGE: &str = r#"<!doctype html>
 </html>
 "#;
 
+const ACCOUNT_FORMS: &str = r#"
+    <section aria-labelledby="account-heading">
+      <h2 id="account-heading">Account access</h2>
+      <p id="account-status" role="status"></p>
+      <form id="invite" method="post" hidden>
+        <h3>Accept an invitation</h3>
+        <p><label for="invite-code">Paste invitation code</label>
+        <input id="invite-code" name="code" type="password" autocomplete="off" required></p>
+        <p><label for="invite-password">Choose a password (at least 15 characters)</label>
+        <input id="invite-password" name="password" type="password" autocomplete="new-password" minlength="15" required></p>
+        <button type="submit">Accept invitation</button>
+      </form>
+      <form id="reset" method="post" hidden>
+        <h3>Recover access</h3>
+        <p><label for="recovery-code">Paste recovery code</label>
+        <input id="recovery-code" name="code" type="password" autocomplete="off" required></p>
+        <p><label for="recovery-password">Choose a new password (at least 15 characters)</label>
+        <input id="recovery-password" name="password" type="password" autocomplete="new-password" minlength="15" required></p>
+        <button type="submit">Reset password</button>
+      </form>
+      <form id="change-password" method="post" hidden>
+        <h3>Change your password</h3>
+        <p><label for="current-password">Current password</label>
+        <input id="current-password" name="current_password" type="password" autocomplete="current-password" required></p>
+        <p><label for="new-password">New password (at least 15 characters)</label>
+        <input id="new-password" name="new_password" type="password" autocomplete="new-password" minlength="15" required></p>
+        <button type="submit">Change password</button>
+      </form>
+    </section>
+"#;
+
+fn page(preview: Preview) -> Cow<'static, str> {
+    match preview {
+        Preview::SignIn => Cow::Borrowed(PAGE),
+        Preview::Accounts => {
+            Cow::Owned(PAGE.replacen("  </main>", &format!("{ACCOUNT_FORMS}  </main>"), 1))
+        }
+    }
+}
+
 const SCRIPT: &str = r##"
 "use strict";
 
@@ -46,6 +87,33 @@ const password = document.querySelector("#password");
 const signIn = form.querySelector("button");
 const signOut = document.querySelector("#signout");
 
+const accountStatus = document.querySelector("#account-status");
+const accountActions = [
+  {
+    form: document.querySelector("#invite"),
+    path: "/auth/invite",
+    success: "Invitation accepted. Sign in with your login and new password.",
+    failure: "Could not accept the invitation. Check the code and password.",
+  },
+  {
+    form: document.querySelector("#reset"),
+    path: "/auth/reset",
+    success: "Password reset. Sign in with your new password.",
+    failure: "Could not reset the password. Check the code and password.",
+  },
+  {
+    form: document.querySelector("#change-password"),
+    path: "/auth/password",
+    success: "Password changed. Sign in again.",
+    failure: "Could not change the password. Try again.",
+    requiresSession: true,
+  },
+].filter(({ form }) => form !== null);
+
+function clearAccountFields() {
+  for (const { form } of accountActions) form.reset();
+}
+
 let binding;
 let operation = 0;
 let busy = false;
@@ -54,12 +122,20 @@ function setBusy(value) {
   busy = value;
   signIn.disabled = value;
   signOut.disabled = value;
+  for (const action of accountActions) action.form.querySelector("button").disabled = value;
 }
 
 function show(session, message) {
+  if (binding !== session?.binding && accountStatus) {
+    clearAccountFields();
+    accountStatus.textContent = "";
+  }
   binding = session?.binding;
   form.hidden = Boolean(session);
   signOut.hidden = !session;
+  for (const action of accountActions) {
+    action.form.hidden = Boolean(action.requiresSession) !== Boolean(session);
+  }
   setBusy(false);
   status.textContent = session ? `Signed in as ${session.login}.` : message;
 }
@@ -74,7 +150,7 @@ function request(path, options) {
   });
 }
 
-async function checkSession() {
+async function checkSession(accountMessage = "") {
   const current = ++operation;
   setBusy(true);
   try {
@@ -82,13 +158,18 @@ async function checkSession() {
     const session = response.ok ? await response.json() : undefined;
     if (current !== operation) return;
     show(session, response.status === 401 ? "Ready to sign in." : "Could not check sign-in. Reload to try again.");
+    if (accountMessage) accountStatus.textContent = accountMessage;
   } catch {
     if (current === operation) show(undefined, "Could not check sign-in. Reload to try again.");
   }
 }
 
-window.addEventListener("pageshow", checkSession);
+window.addEventListener("pageshow", () => checkSession());
 document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden" && accountStatus) {
+    password.value = "";
+    clearAccountFields();
+  }
   if (document.visibilityState === "visible" && !busy) checkSession();
 });
 window.addEventListener("pagehide", () => {
@@ -96,6 +177,9 @@ window.addEventListener("pagehide", () => {
   binding = undefined;
   setBusy(false);
   form.reset();
+  clearAccountFields();
+  for (const action of accountActions) action.form.hidden = true;
+  if (accountStatus) accountStatus.textContent = "";
   form.hidden = true;
   signOut.hidden = true;
   status.textContent = "Checking sign-in…";
@@ -153,6 +237,52 @@ signOut.addEventListener("click", async () => {
   setBusy(false);
   status.textContent = "Could not sign out. Try again or reload.";
 });
+
+for (const action of accountActions) {
+  action.form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (busy || (action.requiresSession && !binding)) return;
+
+    const current = ++operation;
+    setBusy(true);
+    accountStatus.textContent = "";
+    const headers = { "Content-Type": "application/json" };
+    if (action.requiresSession) headers["X-Hindsight-Session"] = binding;
+    const fields = Object.fromEntries(new FormData(action.form));
+    if (!action.requiresSession) fields.code = fields.code.trim();
+    const body = JSON.stringify(fields);
+    action.form.reset();
+    try {
+      const response = await request(action.path, { method: "POST", headers, body });
+      if (current !== operation) return;
+
+      if (response.status === 204) {
+        show(undefined, action.success);
+        login.focus();
+        return;
+      }
+      if (action.requiresSession && response.status === 401) {
+        await checkSession("Could not verify your current password or session. Try again.");
+        return;
+      }
+      let message = action.failure;
+      if (action.requiresSession && response.status === 400) {
+        message = "Choose a different password with at least 15 characters.";
+      }
+      if (action.requiresSession && response.status === 403) {
+        message = "Could not verify this session. Reload and try again.";
+      }
+      if (response.status === 429) {
+        message = "Too many attempts. Wait before trying again.";
+      }
+      accountStatus.textContent = message;
+    } catch {
+      if (current !== operation) return;
+      accountStatus.textContent = action.failure;
+    }
+    setBusy(false);
+  });
+}
 "##;
 
 async fn browser_headers(State(host): State<String>, request: Request, next: Next) -> Response {
@@ -195,6 +325,7 @@ pub async fn serve(
     instance: &str,
     chain: &Path,
     key: &Path,
+    preview: Preview,
 ) -> Result<(), &'static str> {
     let listener = crate::upload_tls::listen_preview(chain, key).await?;
     let host = listener
@@ -202,9 +333,10 @@ pub async fn serve(
         .map_err(|_| "Cannot read sign-in preview address")?
         .to_string();
     let origin = format!("https://{host}");
-    let app = crate::household_auth::router(directory, instance, origin.clone())
+    let page = page(preview);
+    let app = crate::household_auth::router(directory, instance, origin.clone(), preview)
         .await?
-        .route("/", get(|| async { Html(PAGE) }))
+        .route("/", get(move || async { Html(page) }))
         .route(
             "/auth-preview.js",
             get(|| async {
@@ -226,6 +358,15 @@ mod tests {
     use super::*;
     use axum::Router;
     use tower::ServiceExt;
+
+    #[test]
+    fn account_forms_are_only_in_the_accounts_preview() {
+        assert_eq!(page(Preview::SignIn), PAGE);
+        let accounts = page(Preview::Accounts);
+        for form in ["signin", "invite", "reset", "change-password"] {
+            assert!(accounts.contains(&format!("id=\"{form}\"")));
+        }
+    }
 
     #[tokio::test]
     async fn preview_requires_the_exact_host() {

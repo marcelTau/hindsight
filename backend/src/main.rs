@@ -1,3 +1,4 @@
+mod account_lifecycle;
 mod auth_preview;
 mod household_auth;
 mod owner_adoption;
@@ -199,22 +200,51 @@ async fn main() -> Result<(), &'static str> {
         println!("Owner password enrolled.");
         return Ok(());
     }
-    if args
-        .first()
-        .is_some_and(|flag| flag == "--household-signin-preview")
-    {
+    let flag = args.first().and_then(|flag| flag.to_str());
+    let operation = match flag {
+        Some("--issue-household-invite") => Some(account_lifecycle::Operation::Invite),
+        Some("--issue-household-reset") => Some(account_lifecycle::Operation::Reset),
+        Some("--disable-household-member") => Some(account_lifecycle::Operation::Disable),
+        _ => None,
+    };
+    if let Some(operation) = operation {
+        let [_, directory, instance, login] = args.as_slice() else {
+            return Err("Provide PREPARED_DIRECTORY INSTANCE_ID LOGIN to the account command");
+        };
+        let code = account_lifecycle::operate(
+            std::path::Path::new(directory),
+            instance.to_str().ok_or("Invalid instance ID")?,
+            login.to_str().ok_or("Invalid login")?,
+            operation,
+        )
+        .await?;
+        if let Some(code) = code {
+            println!("{code}");
+        } else {
+            println!("Household member disabled.");
+        }
+        return Ok(());
+    }
+    let preview = match flag {
+        Some("--household-signin-preview") => Some(household_auth::Preview::SignIn),
+        Some("--household-account-preview") => Some(household_auth::Preview::Accounts),
+        _ => None,
+    };
+    if let Some(preview) = preview {
         let [_, directory, instance, cert, key] = args.as_slice() else {
-            return Err(
-                "Usage: hindsight --household-signin-preview PREPARED_DIRECTORY INSTANCE_ID CERT_PEM KEY_PEM",
-            );
+            return Err("Provide PREPARED_DIRECTORY INSTANCE_ID CERT_PEM KEY_PEM to the preview");
         };
         return auth_preview::serve(
             std::path::Path::new(directory),
             instance.to_str().ok_or("Invalid instance ID")?,
             std::path::Path::new(cert),
             std::path::Path::new(key),
+            preview,
         )
         .await;
+    }
+    if !args.is_empty() {
+        return Err("Unknown command or invalid arguments");
     }
     let (bind, https) = listeners()?;
     let path = database_path().map_err(|_| "Cannot prepare local storage")?;

@@ -189,4 +189,25 @@ hindsight --household-signin-preview /absolute/path/to/prepared-directory INSTAN
 
 Run one preview at a time in a dedicated browser profile. HTTPS cookies for `127.0.0.1` are shared across ports. Open the printed HTTPS address on the same computer. Verify the connection is trusted before entering the rehearsal credentials. Sign in, reload to check the session and use **Sign out**. The preview runs on a fresh loopback port and serves the sign-in screen and session endpoints only. Stop it with Ctrl+C.
 
+### Rehearse member enrollment and recovery
+
+Start with a separate fictional rehearsal directory and enroll its staged owner first. Issuing the first invitation upgrades that prepared database for account management. The account preview changes account credentials in this directory and keeps sessions in memory.
+
+```sh
+hindsight --issue-household-invite /absolute/path/to/prepared-directory INSTANCE_ID sample-member
+hindsight --household-account-preview /absolute/path/to/prepared-directory INSTANCE_ID \
+  /absolute/path/to/chain.pem /absolute/path/to/key.pem
+```
+
+Give the one-time code to the intended tester privately. The tester selects **Accept an invitation**, pastes the code and chooses a password, then signs in as `sample-member`. Invitations expire after 48 hours. Reissuing a code invalidates the previous one. Keep codes out of links, logs and shared terminal output.
+
+Run the operator commands from a separate terminal while the preview is open:
+
+```sh
+hindsight --issue-household-reset /absolute/path/to/prepared-directory INSTANCE_ID sample-member
+hindsight --disable-household-member /absolute/path/to/prepared-directory INSTANCE_ID sample-member
+```
+
+Exercise reset before disable. Reset codes expire after 30 minutes. The tester signs out, then uses **Recover access** to enter the new code and password. Redeeming a reset code or changing a password ends that account's existing sessions. Disabling the member also invalidates their codes and preserves their data. The preview has no journal or Apple Health routes.
+
 Use invented data in tests, screenshots and bug reports. See [Contributing](CONTRIBUTING.md) for the branch and review workflow.

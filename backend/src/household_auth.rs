@@ -1,7 +1,8 @@
 //! Authentication for the opt-in loopback preview. No journal routes.
 use crate::{
+    account_lifecycle::{self, Action},
     owner_adoption::canonical_login,
-    owner_enrollment::{make_verifier, prepared_options},
+    owner_enrollment::{make_verifier, prepared_options, valid_new_password},
 };
 use argon2::{
     Argon2,
@@ -37,6 +38,18 @@ const MAX_ATTEMPTS_PER_LOGIN: u8 = 6;
 const MAX_ATTEMPTS_TOTAL: u8 = 24;
 const VERIFIER_PREFIX: &str = "$argon2id$v=19$m=19456,t=2,p=1$";
 
+#[derive(Clone, Copy)]
+pub(crate) enum Preview {
+    SignIn,
+    Accounts,
+}
+
+impl Preview {
+    fn manages_accounts(self) -> bool {
+        matches!(self, Self::Accounts)
+    }
+}
+
 struct AuthState {
     connection: Mutex<SqliteConnection>,
     origin: HeaderValue,
@@ -45,6 +58,7 @@ struct AuthState {
     started: Instant,
     started_at: i64,
     attempts: Mutex<Attempts>,
+    preview: Preview,
 }
 
 #[derive(Default)]
@@ -76,7 +90,7 @@ impl Attempts {
     }
 }
 
-fn wall_seconds() -> i64 {
+pub(crate) fn wall_seconds() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -99,6 +113,22 @@ impl AuthState {
             Err(StatusCode::FORBIDDEN)
         }
     }
+
+    async fn password_worker(
+        &self,
+        key: &str,
+    ) -> Result<tokio::sync::OwnedSemaphorePermit, StatusCode> {
+        let worker = self
+            .workers
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
+        if self.attempts.lock().await.accept(self.now(), key) {
+            Ok(worker)
+        } else {
+            Err(StatusCode::TOO_MANY_REQUESTS)
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -118,15 +148,25 @@ pub(crate) async fn router(
     directory: &Path,
     expected_instance: &str,
     origin: String,
+    preview: Preview,
 ) -> Result<Router, &'static str> {
-    Ok(routes(open(directory, expected_instance, origin).await?))
+    Ok(routes(
+        open(directory, expected_instance, origin, preview).await?,
+    ))
 }
 
 fn routes(state: Arc<AuthState>) -> Router {
-    Router::new()
+    let mut router = Router::new()
         .route("/auth/login", post(login))
         .route("/auth/session", get(session))
-        .route("/auth/logout", post(logout))
+        .route("/auth/logout", post(logout));
+    if state.preview.manages_accounts() {
+        router = router
+            .route("/auth/invite", post(redeem_invite))
+            .route("/auth/reset", post(redeem_reset))
+            .route("/auth/password", post(change_password));
+    }
+    router
         .layer(DefaultBodyLimit::max(8 * 1024))
         .with_state(state)
 }
@@ -135,28 +175,32 @@ async fn open(
     directory: &Path,
     expected: &str,
     origin: String,
+    preview: Preview,
 ) -> Result<Arc<AuthState>, &'static str> {
     let mut connection = prepared_options(directory, expected)?
-        .read_only(true)
+        .read_only(!preview.manages_accounts())
         .pragma("temp_store", "MEMORY")
         .connect()
         .await
         .map_err(|_| "Cannot open prepared journal")?;
     let matched: bool = sqlx::query_scalar(
-        "SELECT (SELECT user_version FROM pragma_user_version) = 8
+        "SELECT (SELECT user_version FROM pragma_user_version) = ?
             AND EXISTS(SELECT 1 FROM household_instance AS instance
                 JOIN accounts AS owner ON owner.id = instance.owner_id
-                WHERE instance.singleton = 1 AND instance.instance_id = ? AND owner.role = 'owner')",
+                WHERE instance.singleton = 1 AND instance.instance_id = ? AND owner.role = 'owner'
+                  AND (? = 0 OR owner.state = 'active'))",
     )
+    .bind(if preview.manages_accounts() { 9 } else { 8 })
     .bind(expected)
+    .bind(preview.manages_accounts())
     .fetch_one(&mut connection)
     .await
     .map_err(|_| "Cannot verify prepared journal")?;
     if !matched {
         return Err("Prepared journal does not match the expected instance");
     }
-    // The read-only database and in-memory TEMP table keep the preview
-    // from changing the prepared journal and drop all sessions on restart.
+    // Account operations can update credentials in the explicit accounts
+    // preview. The TEMP table drops sessions on restart in both previews.
     sqlx::query(
         "CREATE TEMP TABLE preview_sessions (
             token_digest BLOB PRIMARY KEY NOT NULL,
@@ -181,6 +225,7 @@ async fn open(
         started: Instant::now(),
         started_at: wall_seconds(),
         attempts: Mutex::new(Attempts::default()),
+        preview,
     }))
 }
 
@@ -193,14 +238,7 @@ async fn login(
     state.check_origin(&headers)?;
     let canonical = canonical_login(&credentials.login);
     let key = canonical.as_deref().unwrap_or("");
-    let worker = state
-        .workers
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
-    if !state.attempts.lock().await.accept(state.now(), key) {
-        return Err(StatusCode::TOO_MANY_REQUESTS);
-    }
+    let worker = state.password_worker(key).await?;
     if password.len() > 1024 {
         return Err(StatusCode::UNAUTHORIZED);
     }
@@ -220,11 +258,7 @@ async fn login(
     };
     let valid = tokio::task::spawn_blocking(move || {
         let _worker = worker;
-        PasswordHash::new(&candidate).is_ok_and(|hash| {
-            Argon2::default()
-                .verify_password(password.as_bytes(), &hash)
-                .is_ok()
-        })
+        password_matches(&candidate, password.as_bytes())
     })
     .await
     .map_err(db_error)?;
@@ -303,11 +337,7 @@ async fn logout(
 ) -> Result<Response, StatusCode> {
     state.check_origin(&headers)?;
     let token = cookie(&headers).ok_or(StatusCode::UNAUTHORIZED)?;
-    let binding = headers
-        .get(BINDING)
-        .and_then(|value| value.to_str().ok())
-        .filter(|value| valid_token(value))
-        .ok_or(StatusCode::FORBIDDEN)?;
+    let binding = session_binding(&headers)?;
     let removed =
         sqlx::query("DELETE FROM temp.preview_sessions WHERE token_digest = ? AND binding = ?")
             .bind(digest(token))
@@ -318,11 +348,175 @@ async fn logout(
     if removed.rows_affected() != 1 {
         return Err(StatusCode::UNAUTHORIZED);
     }
-    Ok((
+    Ok(signed_out())
+}
+
+fn signed_out() -> Response {
+    (
         StatusCode::NO_CONTENT,
         [(header::SET_COOKIE, session_cookie("", 0))],
     )
-        .into_response())
+        .into_response()
+}
+
+fn session_binding(headers: &HeaderMap) -> Result<&str, StatusCode> {
+    let mut bindings = headers.get_all(BINDING).iter();
+    bindings
+        .next()
+        .and_then(|value| value.to_str().ok())
+        .filter(|binding| valid_token(binding) && bindings.next().is_none())
+        .ok_or(StatusCode::FORBIDDEN)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Redemption {
+    code: String,
+    password: String,
+}
+
+async fn redeem_invite(
+    State(state): State<Arc<AuthState>>,
+    headers: HeaderMap,
+    Json(input): Json<Redemption>,
+) -> Result<StatusCode, StatusCode> {
+    redeem(state, headers, input, Action::Invite).await
+}
+
+async fn redeem_reset(
+    State(state): State<Arc<AuthState>>,
+    headers: HeaderMap,
+    Json(input): Json<Redemption>,
+) -> Result<StatusCode, StatusCode> {
+    redeem(state, headers, input, Action::Reset).await
+}
+
+async fn redeem(
+    state: Arc<AuthState>,
+    headers: HeaderMap,
+    input: Redemption,
+    action: Action,
+) -> Result<StatusCode, StatusCode> {
+    let code = Zeroizing::new(input.code);
+    let password = Zeroizing::new(input.password);
+    state.check_origin(&headers)?;
+    if !valid_token(&code) || !valid_new_password(&password) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let worker = state.password_worker(":redemption").await?;
+    let token_digest = digest(&code);
+    let verifier = tokio::task::spawn_blocking(move || {
+        let _worker = worker;
+        make_verifier(password.as_bytes())
+    })
+    .await
+    .map_err(db_error)?
+    .map_err(db_error)?;
+    let mut connection = state.connection.lock().await;
+    if account_lifecycle::redeem(
+        &mut connection,
+        action,
+        token_digest,
+        &verifier,
+        state.now(),
+    )
+    .await
+    .map_err(db_error)?
+    {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(StatusCode::BAD_REQUEST)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PasswordChange {
+    current_password: String,
+    new_password: String,
+}
+
+async fn change_password(
+    State(state): State<Arc<AuthState>>,
+    headers: HeaderMap,
+    Json(input): Json<PasswordChange>,
+) -> Result<Response, StatusCode> {
+    let current = Zeroizing::new(input.current_password);
+    let replacement = Zeroizing::new(input.new_password);
+    state.check_origin(&headers)?;
+    let token_digest = digest(cookie(&headers).ok_or(StatusCode::UNAUTHORIZED)?);
+    let binding = session_binding(&headers)?;
+    if current.len() > 1024 || !valid_new_password(&replacement) || *current == *replacement {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let now = state.now();
+    let account: Option<(i64, i64, String, String)> = sqlx::query_as(
+        "SELECT a.id, a.credential_revision, a.login, a.password_verifier
+         FROM accounts AS a JOIN temp.preview_sessions AS s
+            ON s.account_id = a.id AND s.revision = a.credential_revision
+         WHERE s.token_digest = ? AND s.binding = ?
+           AND s.idle_until > ? AND s.expires_at > ? AND a.state = 'active'",
+    )
+    .bind(&token_digest)
+    .bind(binding)
+    .bind(now)
+    .bind(now)
+    .fetch_optional(&mut *state.connection.lock().await)
+    .await
+    .map_err(db_error)?;
+    let (id, revision, login, verifier) = account.ok_or(StatusCode::UNAUTHORIZED)?;
+    let worker = state.password_worker(&login).await?;
+    let changed = tokio::task::spawn_blocking(move || {
+        let _worker = worker;
+        password_matches(&verifier, current.as_bytes())
+            .then(|| make_verifier(replacement.as_bytes()))
+            .transpose()
+    })
+    .await
+    .map_err(db_error)?
+    .map_err(db_error)?
+    .ok_or(StatusCode::UNAUTHORIZED)?;
+    let mut connection = state.connection.lock().await;
+    let mut tx = connection.begin().await.map_err(db_error)?;
+    let now = state.now();
+    let updated = sqlx::query(
+        "UPDATE accounts SET password_verifier = ?, credential_revision = credential_revision + 1
+         WHERE id = ? AND credential_revision = ? AND state = 'active'
+           AND EXISTS(SELECT 1 FROM temp.preview_sessions AS s
+               WHERE s.account_id = accounts.id AND s.revision = accounts.credential_revision
+                 AND s.token_digest = ? AND s.binding = ? AND s.idle_until > ? AND s.expires_at > ?)",
+    )
+    .bind(changed)
+    .bind(id)
+    .bind(revision)
+    .bind(&token_digest)
+    .bind(binding)
+    .bind(now)
+    .bind(now)
+    .execute(&mut *tx)
+    .await
+    .map_err(db_error)?;
+    if updated.rows_affected() != 1 {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    sqlx::query("DELETE FROM account_actions WHERE account_id = ?")
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_error)?;
+    sqlx::query("DELETE FROM temp.preview_sessions WHERE account_id = ?")
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_error)?;
+    tx.commit().await.map_err(db_error)?;
+    Ok(signed_out())
+}
+
+fn password_matches(verifier: &str, password: &[u8]) -> bool {
+    verifier.starts_with(VERIFIER_PREFIX)
+        && PasswordHash::new(verifier)
+            .is_ok_and(|hash| Argon2::default().verify_password(password, &hash).is_ok())
 }
 
 fn cookie(headers: &HeaderMap) -> Option<&str> {
@@ -349,7 +543,7 @@ fn valid_token(value: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
-fn random_token() -> Result<String, StatusCode> {
+pub(crate) fn random_token() -> Result<String, StatusCode> {
     let mut bytes = [0; 32];
     ring::default_provider()
         .secure_random
@@ -362,7 +556,7 @@ fn random_token() -> Result<String, StatusCode> {
     Ok(token)
 }
 
-fn digest(token: &str) -> Vec<u8> {
+pub(crate) fn digest(token: &str) -> Vec<u8> {
     Sha256::digest(token.as_bytes()).to_vec()
 }
 
@@ -436,6 +630,29 @@ mod tests {
             .unwrap()
     }
 
+    async fn account_request(
+        app: &Router,
+        path: &str,
+        origin: &str,
+        token: &str,
+        binding: &str,
+        body: Value,
+    ) -> StatusCode {
+        app.clone()
+            .oneshot(
+                Request::post(path)
+                    .header(header::ORIGIN, origin)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::COOKIE, token)
+                    .header(BINDING, binding)
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+            .status()
+    }
+
     async fn sign_in(app: &Router, name: &str, old: &str) -> (String, Value) {
         let response = login_request(app, ORIGIN, name, PASSWORD, old).await;
         assert_eq!(response.status(), StatusCode::OK);
@@ -479,7 +696,7 @@ mod tests {
         .bind(&verifier).execute(&mut db).await.unwrap();
         db.close().await.unwrap();
         let before = fs::read(&path).unwrap();
-        let state = open(&destination, &instance, ORIGIN.to_owned())
+        let state = open(&destination, &instance, ORIGIN.to_owned(), Preview::SignIn)
             .await
             .unwrap();
         let app = routes(state.clone());
@@ -575,7 +792,7 @@ mod tests {
             );
         }
         let (cookie, _) = sign_in(&app, "owner", "").await;
-        let restarted = router(&destination, &instance, ORIGIN.to_owned())
+        let restarted = router(&destination, &instance, ORIGIN.to_owned(), Preview::SignIn)
             .await
             .unwrap();
         assert_eq!(
@@ -629,5 +846,157 @@ mod tests {
         assert!(!attempts.accept(0, "member"));
         assert!(attempts.accept(RATE_WINDOW_SECONDS, "owner"));
         assert_eq!(attempts.by_login.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn account_preview_enrolls_changes_resets_and_disables_only_the_intended_member() {
+        use crate::account_lifecycle::{Operation, operate};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let backup = tmp.path().join("backup.sqlite");
+        let legacy = hindsight::open(&backup).await.unwrap();
+        sqlx::query("INSERT INTO days(day, note) VALUES ('2030-01-02', 'Paper kite')")
+            .execute(&legacy)
+            .await
+            .unwrap();
+        legacy.close().await;
+        let destination = tmp.path().join("prepared");
+        let instance = crate::owner_adoption::prepare(&backup, &destination, "owner")
+            .await
+            .unwrap();
+        let mut db = prepared_options(&destination, &instance)
+            .unwrap()
+            .connect()
+            .await
+            .unwrap();
+        sqlx::query("UPDATE accounts SET state = 'active', password_verifier = ?, credential_revision = 1 WHERE login = 'owner'")
+            .bind(make_verifier(PASSWORD.as_bytes()).unwrap())
+            .execute(&mut db)
+            .await
+            .unwrap();
+        db.close().await.unwrap();
+
+        assert!(
+            router(
+                &destination,
+                &instance,
+                ORIGIN.to_owned(),
+                Preview::Accounts
+            )
+            .await
+            .is_err()
+        );
+        let invite = operate(&destination, &instance, "member", Operation::Invite)
+            .await
+            .unwrap()
+            .unwrap();
+        let app = router(
+            &destination,
+            &instance,
+            ORIGIN.to_owned(),
+            Preview::Accounts,
+        )
+        .await
+        .unwrap();
+        let (owner, _) = sign_in(&app, "owner", "").await;
+        assert_eq!(
+            login_request(&app, ORIGIN, "member", PASSWORD, "")
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        let enrollment = json!({"code": invite, "password": PASSWORD});
+        assert_eq!(
+            account_request(
+                &app,
+                "/auth/invite",
+                "https://example.invalid",
+                "",
+                "",
+                enrollment.clone()
+            )
+            .await,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            account_request(&app, "/auth/reset", ORIGIN, "", "", enrollment.clone()).await,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            account_request(&app, "/auth/invite", ORIGIN, "", "", enrollment.clone()).await,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(
+            account_request(&app, "/auth/invite", ORIGIN, "", "", enrollment).await,
+            StatusCode::BAD_REQUEST
+        );
+        let (member, session) = sign_in(&app, "member", "").await;
+        let (other_member, _) = sign_in(&app, "member", "").await;
+        let binding = session["binding"].as_str().unwrap();
+        let replacement = "second fictional paper kite password";
+        let change = json!({"current_password": PASSWORD, "new_password": replacement});
+        assert_eq!(
+            account_request(
+                &app,
+                "/auth/password",
+                ORIGIN,
+                &other_member,
+                binding,
+                change.clone()
+            )
+            .await,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            account_request(&app, "/auth/password", ORIGIN, &member, binding, change).await,
+            StatusCode::NO_CONTENT
+        );
+        for cookie in [&member, &other_member] {
+            assert_eq!(
+                session_request(&app, cookie).await.status(),
+                StatusCode::UNAUTHORIZED
+            );
+        }
+
+        let signed_in_again = login_request(&app, ORIGIN, "member", replacement, "").await;
+        assert_eq!(signed_in_again.status(), StatusCode::OK);
+        let cookie = signed_in_again.headers()[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .split_once(';')
+            .unwrap()
+            .0;
+        let reset = operate(&destination, &instance, "member", Operation::Reset)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            account_request(
+                &app,
+                "/auth/reset",
+                ORIGIN,
+                "",
+                "",
+                json!({"code": reset, "password": PASSWORD})
+            )
+            .await,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(
+            session_request(&app, cookie).await.status(),
+            StatusCode::UNAUTHORIZED
+        );
+        let (member, _) = sign_in(&app, "member", "").await;
+        assert!(
+            operate(&destination, &instance, "member", Operation::Disable)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            session_request(&app, &member).await.status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(session_request(&app, &owner).await.status(), StatusCode::OK);
     }
 }
