@@ -132,6 +132,8 @@ async function verify(background = false) {
     if (current !== revision || document.hidden) return;
     if (!next.health_setup || (session && next.binding !== session.binding)) return leave();
     session = next;
+    // A passive session check must not count as journal activity.
+    if (background) return;
     const view = await request("/api/v1/health-setup");
     if (current !== revision) return;
     if (view.status === 401 || view.status === 403) return leave();
