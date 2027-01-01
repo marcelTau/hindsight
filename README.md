@@ -210,4 +210,19 @@ hindsight --disable-household-member /absolute/path/to/prepared-directory INSTAN
 
 Exercise reset before disable. Reset codes expire after 30 minutes. The tester signs out, then uses **Recover access** to enter the new code and password. Redeeming a reset code or changing a password ends that account's existing sessions. Disabling the member also invalidates their codes and preserves their data. The preview has no journal or Apple Health routes.
 
+### Try the household pilot
+
+From the Hindsight checkout, run `bash scripts/household-pilot.sh`. The command builds the locked project, creates a fictional journal, and prints the journal URL, owner password, and a one-use member invitation. Keep the terminal open. On Linux with Firefox and `certutil` installed, it opens a temporary Firefox profile with the pilot certificate already trusted. The pilot removes its temporary journal and certificates when it stops.
+
+1. Sign in as `sample-owner` and open the journal. Track should show a paper-kite note for today.
+2. Sign out. Choose **Accept an invitation**, paste the member code and set a password. Sign in as `sample-member`. Today should be blank. Save a different note on the same date.
+3. Switch back to the owner and confirm the owner still sees the paper-kite note. Try this with two tabs and use Back after signing out.
+4. Open **Apple Health setup**. The QR opens the same setup page on an iPhone, where you sign in to the account receiving the readings. Create the connection and review its settings in Health Auto Export. The app also provides a manual setup option. For a phone rehearsal, use a test source you are comfortable sending to the disposable journal. [Health Auto Export setup guide](https://help.healthyapps.dev/en/health-auto-export/automations/rest-api/) · [Automation link guide](https://help.healthyapps.dev/en/health-auto-export/automations/deep-link/)
+
+The default pilot stays on the host laptop. To test from a second laptop or iPhone, stop that run and start with `bash scripts/household-pilot.sh --lan HOST_IPV4 LAPTOP_IPV4,IPHONE_IPV4`. Use addresses on the trusted home network and keep port forwarding off. The browser and upload listeners use separate ports and accept connections only from the listed peers and the server's own address. Verify the pilot CA fingerprint against the terminal before trusting the public certificate on a test device. Use an isolated browser profile where supported. On iPhone, remove the temporary trust after the rehearsal. Keep the host on the same address during the test. [Apple certificate trust instructions](https://support.apple.com/en-us/102390)
+
+The pilot runs alongside the existing single-user installation. It uses its own directory, certificate and listeners. The prepared directory and instance ID printed in the terminal can be used with the invitation, reset and disable commands above.
+
+Use `hindsight --snapshot-household PREPARED_DIRECTORY INSTANCE_ID NEW_DIRECTORY` to verify recovery into a new private directory outside the checkout. To rehearse a restore, start another isolated pilot pointing to that directory with the same independently recorded instance ID and fresh ports. The snapshot preserves both journals and their sign-in passwords. Issue new invitations and reconnect phones, since the copy removes outstanding setup and reset codes and upload credentials. Both directories remain available so you can return to the original rehearsal.
+
 Use invented data in tests, screenshots and bug reports. See [Contributing](CONTRIBUTING.md) for the branch and review workflow.
