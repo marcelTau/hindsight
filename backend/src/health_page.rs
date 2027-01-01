@@ -58,8 +58,10 @@ let details;
 let token;
 let busy = false;
 let revision = 0;
+let secretTimeout;
 
 function eraseHandoff() {
+  clearTimeout(secretTimeout);
   token = undefined;
   byId("handoff").hidden = true;
   byId("authorization").textContent = "";
@@ -114,11 +116,13 @@ function show(data) {
   status.textContent = "";
 }
 
-async function verify() {
+async function verify(background = false) {
   if (document.hidden || busy) return;
   const current = ++revision;
-  setup.hidden = true;
-  status.textContent = "Checking sign-in…";
+  if (!background || !details) {
+    setup.hidden = true;
+    status.textContent = "Checking sign-in…";
+  }
   try {
     const response = await request("/auth/session");
     if (current !== revision) return;
@@ -135,7 +139,11 @@ async function verify() {
     const data = await view.json();
     if (current === revision && !document.hidden) show(data);
   } catch {
-    if (current === revision) status.textContent = "Could not check Apple Health setup. Reload to try again.";
+    if (current === revision) {
+      eraseHandoff();
+      setup.hidden = true;
+      status.textContent = "Could not check Apple Health setup. Reload to try again.";
+    }
   }
 }
 
@@ -167,6 +175,7 @@ async function change(method) {
       byId("authorization").textContent = "Bearer " + token;
       byId("endpoint").textContent = details.endpoint;
       byId("handoff").hidden = false;
+      secretTimeout = setTimeout(eraseHandoff, 5 * 60 * 1000);
     }
   } catch {
     if (current === revision) status.textContent = "Could not update the connection. Check its status before trying again.";
@@ -189,7 +198,7 @@ byId("open").addEventListener("click", () => {
 
 connect.addEventListener("click", () => change("POST"));
 disconnect.addEventListener("click", () => change("DELETE"));
-check.addEventListener("click", verify);
+check.addEventListener("click", () => verify());
 
 function hide() {
   ++revision;
@@ -198,7 +207,7 @@ function hide() {
 }
 
 window.addEventListener("pagehide", hide);
-window.addEventListener("pageshow", verify);
+window.addEventListener("pageshow", () => verify());
 window.addEventListener("storage", event => {
   if (event.key !== "hindsight.session-changed") return;
   hide();
@@ -208,6 +217,7 @@ document.addEventListener("visibilitychange", () => {
   if (document.hidden) hide();
   else verify();
 });
+window.setInterval(() => { if (session) void verify(true); }, 30_000);
 "##;
 
 pub fn routes(app: Router) -> Router {

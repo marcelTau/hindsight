@@ -136,9 +136,9 @@ export function startHousehold(target: HTMLElement, notice: HTMLElement) {
     journal = { app, lifetime }
   }
 
-  async function verify() {
+  async function verify(background = false) {
     if (leaving || signingOut || suspended || verification || document.hidden) return
-    showNotice('Checking your session…')
+    if (!background || !journal) showNotice('Checking your session…')
     const check = new AbortController()
     verification = check
     try {
@@ -193,6 +193,7 @@ export function startHousehold(target: HTMLElement, notice: HTMLElement) {
     suspended = false
     void verify()
   })
+  window.setInterval(() => { if (journal) void verify(true) }, 30_000)
 
   conceal()
   void verify()

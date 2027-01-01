@@ -31,7 +31,9 @@ for tool in python3 openssl; do command -v "$tool" >/dev/null; done
 if (( build )); then
   bash scripts/start.sh --build-only
 fi
-binary="$PWD/backend/target/debug/hindsight"
+target=${CARGO_TARGET_DIR:-target}
+if [[ $target != /* ]]; then target="$PWD/backend/$target"; fi
+binary="$target/debug/hindsight"
 test -x "$binary"
 test -s frontend/dist/index.html
 
