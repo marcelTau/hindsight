@@ -243,9 +243,6 @@ async fn main() -> Result<(), &'static str> {
         )
         .await;
     }
-    if !args.is_empty() {
-        return Err("Unknown command or invalid arguments");
-    }
     let (bind, https) = listeners()?;
     let path = database_path().map_err(|_| "Cannot prepare local storage")?;
     let pool = hindsight::open(&path)
