@@ -1,13 +1,17 @@
 use std::collections::HashMap;
 
-use axum::{Json, Router, extract::State, http::Uri, routing::get};
+use axum::{Json, Router, http::Uri, routing::get};
 use serde::Serialize;
 use serde_json::json;
-use sqlx::{Row, SqlitePool};
+use sqlx::Row;
 
-use crate::{Reply, habits, requested_range};
+use crate::{
+    Reply, habits,
+    journal_access::{Journal, JournalContext, Scope},
+    requested_range,
+};
 
-pub(super) fn routes() -> Router<SqlitePool> {
+pub(super) fn routes() -> Router<Journal> {
     Router::new().route("/api/v1/analytics", get(read))
 }
 
@@ -40,46 +44,67 @@ struct Day {
     readings: Readings,
 }
 
-async fn read(State(pool): State<SqlitePool>, uri: Uri) -> Reply {
+async fn read(context: JournalContext, uri: Uri) -> Reply {
     let (start, end) = requested_range(&uri)?;
     let first = start.to_string();
     let last = end.to_string();
-    let mut tx = pool.begin().await?;
+    let (mut tx, scope) = context.read().await?;
     let mut readings = HashMap::<String, Readings>::new();
 
-    let habits = sqlx::query(
-        "SELECT id, name, start_day, end_day FROM habits
-         WHERE start_day <= ?2 AND (end_day IS NULL OR end_day >= ?1) ORDER BY id",
-    )
-    .bind(&first)
-    .bind(&last)
-    .fetch_all(&mut *tx)
-    .await?
-    .iter()
-    .map(habits::definition)
-    .collect::<Result<Vec<_>, _>>()?;
+    let habit_query = match scope {
+        Scope::Legacy => sqlx::query(
+            "SELECT id, name, start_day, end_day FROM habits
+             WHERE start_day <= ?2 AND (end_day IS NULL OR end_day >= ?1) ORDER BY id",
+        )
+        .bind(&first)
+        .bind(&last),
+        Scope::Household(account) => sqlx::query(
+            "SELECT id, name, start_day, end_day FROM habits
+             WHERE account_id = ?3 AND start_day <= ?2 AND (end_day IS NULL OR end_day >= ?1)
+             ORDER BY id",
+        )
+        .bind(&first)
+        .bind(&last)
+        .bind(account),
+    };
+    let habits = habit_query
+        .fetch_all(&mut *tx)
+        .await?
+        .iter()
+        .map(habits::definition)
+        .collect::<Result<Vec<_>, _>>()?;
 
-    for (day, happiness) in sqlx::query_as::<_, (String, i32)>(
-        "SELECT day, happiness FROM days WHERE day BETWEEN ? AND ? AND happiness IS NOT NULL",
-    )
-    .bind(&first)
-    .bind(&last)
-    .fetch_all(&mut *tx)
-    .await?
-    {
+    let happiness_query = match scope {
+        Scope::Legacy => sqlx::query_as::<_, (String, i32)>(
+            "SELECT day, happiness FROM days WHERE day BETWEEN ? AND ? AND happiness IS NOT NULL",
+        )
+        .bind(&first)
+        .bind(&last),
+        Scope::Household(account) => sqlx::query_as(
+            "SELECT day, happiness FROM days
+             WHERE day BETWEEN ? AND ? AND account_id = ? AND happiness IS NOT NULL",
+        )
+        .bind(&first)
+        .bind(&last)
+        .bind(account),
+    };
+    for (day, happiness) in happiness_query.fetch_all(&mut *tx).await? {
         readings.entry(day).or_default().happiness = Some(happiness);
     }
 
-    for row in sqlx::query(
-        "SELECT day, metric, amount, unit FROM measurements
-         WHERE day BETWEEN ? AND ? AND state = 'current' AND amount IS NOT NULL
-         ORDER BY day, unixepoch(observed_at), id",
-    )
-    .bind(&first)
-    .bind(&last)
-    .fetch_all(&mut *tx)
-    .await?
-    {
+    let measurement_query = match scope {
+        Scope::Legacy => sqlx::query(
+            "SELECT day, metric, amount, unit FROM measurements
+             WHERE day BETWEEN ? AND ? AND state = 'current' AND amount IS NOT NULL
+             ORDER BY day, unixepoch(observed_at), id",
+        ).bind(&first).bind(&last),
+        Scope::Household(account) => sqlx::query(
+            "SELECT day, metric, amount, unit FROM measurements
+             WHERE day BETWEEN ? AND ? AND account_id = ? AND state = 'current' AND amount IS NOT NULL
+             ORDER BY day, unixepoch(observed_at), id",
+        ).bind(&first).bind(&last).bind(account),
+    };
+    for row in measurement_query.fetch_all(&mut *tx).await? {
         let day = readings.entry(row.try_get("day")?).or_default();
         let amount: i64 = row.try_get("amount")?;
         match row.try_get::<&str, _>("metric")? {
@@ -103,18 +128,24 @@ async fn read(State(pool): State<SqlitePool>, uri: Uri) -> Reply {
     }
 
     // Visit overlapping habits first so their marks use the (habit_id, day) index.
-    for (day, id) in sqlx::query_as::<_, (String, i64)>(
-        "SELECT o.day, h.id FROM habits h CROSS JOIN habit_outcomes o ON h.id = o.habit_id
-         WHERE h.start_day <= ?2 AND (h.end_day IS NULL OR h.end_day >= ?1)
-         AND o.day BETWEEN ?1 AND ?2 AND o.outcome = 'completed'
-         AND o.day >= h.start_day AND (h.end_day IS NULL OR o.day <= h.end_day)
-         ORDER BY h.id",
-    )
-    .bind(&first)
-    .bind(&last)
-    .fetch_all(&mut *tx)
-    .await?
-    {
+    let outcomes_query = match scope {
+        Scope::Legacy => sqlx::query_as::<_, (String, i64)>(
+            "SELECT o.day, h.id FROM habits h CROSS JOIN habit_outcomes o ON h.id = o.habit_id
+             WHERE h.start_day <= ?2 AND (h.end_day IS NULL OR h.end_day >= ?1)
+             AND o.day BETWEEN ?1 AND ?2 AND o.outcome = 'completed'
+             AND o.day >= h.start_day AND (h.end_day IS NULL OR o.day <= h.end_day)
+             ORDER BY h.id",
+        ).bind(&first).bind(&last),
+        Scope::Household(account) => sqlx::query_as(
+            "SELECT o.day, h.id FROM habits h
+             CROSS JOIN habit_outcomes o ON h.id = o.habit_id AND h.account_id = o.account_id
+             WHERE h.account_id = ?3 AND h.start_day <= ?2 AND (h.end_day IS NULL OR h.end_day >= ?1)
+             AND o.day BETWEEN ?1 AND ?2 AND o.outcome = 'completed'
+             AND o.day >= h.start_day AND (h.end_day IS NULL OR o.day <= h.end_day)
+             ORDER BY h.id",
+        ).bind(&first).bind(&last).bind(account),
+    };
+    for (day, id) in outcomes_query.fetch_all(&mut *tx).await? {
         readings.entry(day).or_default().checked.push(id);
     }
     tx.commit().await?;

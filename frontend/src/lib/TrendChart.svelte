@@ -1,11 +1,12 @@
 <script lang="ts">
-  import { chartColors } from './appearance.svelte.ts'
+  import { useAppearance } from './appearance.svelte.ts'
   import { init, use, type EChartsType } from 'echarts/core'
   import { BarChart } from 'echarts/charts'
   import { GridComponent } from 'echarts/components'
   import { SVGRenderer } from 'echarts/renderers'
   import { axisDate, formatMetric, scaleBounds, type Aggregation, type habitMark, type Metric } from './trends.ts'
 
+  const { chartColors } = useAppearance()
   const palette = $derived(chartColors())
   let { dates, values, color, metric, marks, mode, crossYear, relative, active, axis, highlight, select }: {
     dates: string[], values: (number | null)[], color: string,

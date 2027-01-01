@@ -1,6 +1,7 @@
 //! An opt-in browser surface for an explicitly selected household journal.
 use crate::household_auth::Preview;
 use axum::{
+    Router,
     body::Body,
     extract::{Request, State},
     http::{HeaderValue, StatusCode, header},
@@ -71,9 +72,12 @@ const ACCOUNT_FORMS: &str = r#"
 fn page(preview: Preview) -> Cow<'static, str> {
     match preview {
         Preview::SignIn => Cow::Borrowed(PAGE),
-        Preview::Accounts => {
-            Cow::Owned(PAGE.replacen("  </main>", &format!("{ACCOUNT_FORMS}  </main>"), 1))
-        }
+        Preview::Accounts => Cow::Owned(PAGE.replacen("  </main>", &format!("{ACCOUNT_FORMS}  </main>"), 1)),
+        Preview::Journal | Preview::Pilot => Cow::Owned(PAGE.replacen(
+            "  </main>",
+            &format!("    <p><a id=\"journal-link\" href=\"/journal\" hidden>Open journal</a></p>\n    <p><a id=\"health-link\" href=\"/health-setup\" hidden>Apple Health setup</a></p>\n{ACCOUNT_FORMS}  </main>"),
+            1,
+        )),
     }
 }
 
@@ -86,6 +90,14 @@ const login = document.querySelector("#login");
 const password = document.querySelector("#password");
 const signIn = form.querySelector("button");
 const signOut = document.querySelector("#signout");
+const journalLink = document.querySelector("#journal-link");
+const healthLink = document.querySelector("#health-link");
+
+function signalSessionChange() {
+  try {
+    localStorage.setItem("hindsight.session-changed", crypto.randomUUID());
+  } catch {}
+}
 
 const accountStatus = document.querySelector("#account-status");
 const accountActions = [
@@ -133,6 +145,8 @@ function show(session, message) {
   binding = session?.binding;
   form.hidden = Boolean(session);
   signOut.hidden = !session;
+  if (journalLink) journalLink.hidden = !session;
+  if (healthLink) healthLink.hidden = !session?.health_setup;
   for (const action of accountActions) {
     action.form.hidden = Boolean(action.requiresSession) !== Boolean(session);
   }
@@ -182,6 +196,8 @@ window.addEventListener("pagehide", () => {
   if (accountStatus) accountStatus.textContent = "";
   form.hidden = true;
   signOut.hidden = true;
+  if (journalLink) journalLink.hidden = true;
+  if (healthLink) healthLink.hidden = true;
   status.textContent = "Checking sign-in…";
 });
 
@@ -204,7 +220,10 @@ form.addEventListener("submit", async (event) => {
     let message = "Could not sign in. Try again.";
     if (response.status === 401) message = "The login or password is incorrect.";
     if (response.status === 429) message = "Too many attempts. Wait before trying again.";
-    if (session) form.reset();
+    if (session) {
+      signalSessionChange();
+      form.reset();
+    }
     show(session, message);
   } catch {
     if (current === operation) show(undefined, "Could not sign in. Try again.");
@@ -223,6 +242,7 @@ signOut.addEventListener("click", async () => {
     });
     if (current !== operation) return;
     if (response.ok) {
+      signalSessionChange();
       show(undefined, "Signed out.");
       login.focus();
       return;
@@ -257,6 +277,7 @@ for (const action of accountActions) {
       if (current !== operation) return;
 
       if (response.status === 204) {
+        signalSessionChange();
         show(undefined, action.success);
         login.focus();
         return;
@@ -285,7 +306,18 @@ for (const action of accountActions) {
 }
 "##;
 
-async fn browser_headers(State(host): State<String>, request: Request, next: Next) -> Response {
+#[derive(Clone)]
+struct BrowserHeaders {
+    host: String,
+    journal: bool,
+}
+
+async fn browser_headers(
+    State(state): State<BrowserHeaders>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let host = state.host;
     let mut hosts = request.headers().get_all(header::HOST).iter();
     let valid = hosts.next().is_some_and(|value| value == host.as_str())
         && hosts.next().is_none()
@@ -303,11 +335,14 @@ async fn browser_headers(State(host): State<String>, request: Request, next: Nex
     };
     let headers = response.headers_mut();
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    let policy = if state.journal {
+        "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
+    } else {
+        "default-src 'none'; script-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
+    };
     headers.insert(
         header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static(
-            "default-src 'none'; script-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'",
-        ),
+        HeaderValue::from_static(policy),
     );
     headers.insert(
         header::X_CONTENT_TYPE_OPTIONS,
@@ -333,24 +368,73 @@ pub async fn serve(
         .map_err(|_| "Cannot read sign-in preview address")?
         .to_string();
     let origin = format!("https://{host}");
-    let page = page(preview);
-    let app = crate::household_auth::router(directory, instance, origin.clone(), preview)
-        .await?
-        .route("/", get(move || async { Html(page) }))
-        .route(
-            "/auth-preview.js",
-            get(|| async {
-                (
-                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
-                    SCRIPT,
-                )
-            }),
-        )
-        .layer(middleware::from_fn_with_state(host, browser_headers));
+    let app = crate::household_auth::router(directory, instance, origin.clone(), preview).await?;
+    let app = browser(app, host, preview)?;
     println!("{origin}");
     axum::serve(listener, app)
         .await
         .map_err(|_| "Sign-in preview server failed")
+}
+
+pub async fn serve_pilot(
+    directory: &Path,
+    instance: &str,
+    cert: (&Path, &Path),
+    addresses: (&str, &str, &str),
+) -> Result<(), &'static str> {
+    let (browser_listener, upload_listener) =
+        crate::upload_tls::listen_pilot(addresses.0, addresses.1, addresses.2, cert.0, cert.1)
+            .await?;
+    let host = browser_listener
+        .local_addr()
+        .map_err(|_| "Cannot read journal address")?
+        .to_string();
+    let upload_host = upload_listener
+        .local_addr()
+        .map_err(|_| "Cannot read upload address")?
+        .to_string();
+    let origin = format!("https://{host}");
+    let endpoint = format!("https://{upload_host}/imports/v1/health");
+    let (app, uploads) =
+        crate::household_auth::pilot_routers(directory, instance, origin.clone(), endpoint.clone())
+            .await?;
+    let app = browser(crate::health_page::routes(app), host, Preview::Pilot)?;
+    let uploads = uploads.layer(middleware::from_fn_with_state(
+        BrowserHeaders {
+            host: upload_host,
+            journal: false,
+        },
+        browser_headers,
+    ));
+    println!("{origin}");
+    println!("{endpoint}");
+    tokio::select! {
+        result = axum::serve(browser_listener, app) => result.map_err(|_| "Pilot journal server failed"),
+        result = axum::serve(upload_listener, uploads) => result.map_err(|_| "Pilot upload server failed"),
+    }
+}
+
+fn browser(app: Router, host: String, preview: Preview) -> Result<Router, &'static str> {
+    let page = page(preview);
+    let app = app.route("/", get(move || async { Html(page) })).route(
+        "/auth-preview.js",
+        get(|| async {
+            (
+                [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                SCRIPT,
+            )
+        }),
+    );
+    let journal = preview.shows_journal();
+    let app = if journal {
+        crate::frontend_at(app, "/journal").map_err(|_| "Build frontend/dist before launch")?
+    } else {
+        app
+    };
+    Ok(app.layer(middleware::from_fn_with_state(
+        BrowserHeaders { host, journal },
+        browser_headers,
+    )))
 }
 
 #[cfg(test)]
@@ -374,7 +458,10 @@ mod tests {
         let app = Router::new()
             .route("/", get(|| async { Html(PAGE) }))
             .layer(middleware::from_fn_with_state(
-                host.to_owned(),
+                BrowserHeaders {
+                    host: host.to_owned(),
+                    journal: false,
+                },
                 browser_headers,
             ));
         for (uri, hosts, expected) in [

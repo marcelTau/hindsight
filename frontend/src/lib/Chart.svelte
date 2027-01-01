@@ -1,11 +1,12 @@
 <script lang="ts">
-  import { chartColors } from './appearance.svelte.ts'
+  import { useAppearance } from './appearance.svelte.ts'
   import { init, use } from 'echarts/core'
   import { BarChart, LineChart } from 'echarts/charts'
   import { GridComponent } from 'echarts/components'
   import { SVGRenderer } from 'echarts/renderers'
   import { label, type Row } from './journal.ts'
 
+  const { chartColors } = useAppearance()
   const palette = $derived(chartColors())
   let { days }: { days: Row[] } = $props()
   let host: HTMLDivElement

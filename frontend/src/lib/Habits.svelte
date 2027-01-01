@@ -4,10 +4,12 @@
 
 <script lang="ts">
   import { onMount, tick } from 'svelte'
-  import { request } from './live.ts'
+  import { useJournalRequest } from './live.ts'
 
   import { label, shift, type Definition } from './journal.ts'
   import { weekStart } from './navigation.ts'
+
+  const request = useJournalRequest()
   type Habit = Definition & { checked: string[] }
   type List = { habits: Habit[] }
 

@@ -1,8 +1,8 @@
 <script lang="ts">
-  import { appearance, applyAppearance, rememberAppearance } from './lib/appearance.svelte.ts'
-  import { onMount, tick } from 'svelte'
+  import { createAppearance, provideAppearance } from './lib/appearance.svelte.ts'
+  import { onMount, tick, untrack } from 'svelte'
   import { route, trackLink, weekStart } from './lib/navigation.ts'
-  import { request } from './lib/live.ts'
+  import { provideJournalRequest, type JournalRequest } from './lib/live.ts'
   import type { Definition, HabitWeek } from './lib/journal.ts'
   import WritingFields from './lib/WritingFields.svelte'
   import { writingChanges, type Writing } from './lib/journal.ts'
@@ -17,7 +17,11 @@
     <rect width="32" height="32" rx="9" fill="#165649"/>
     <path d="M6 22h20M8 18a8 8 0 0 1 16 0M12 18a4 4 0 0 1 8 0" fill="none" stroke="#fff9dc" stroke-width="2"/>
   </svg>`)
-  let { journal }: { journal: Journal } = $props()
+  let { journal, request, accountKey, signOut, healthSetup }: {
+    journal: Journal, request: JournalRequest, accountKey?: string, signOut?: () => void, healthSetup?: boolean,
+  } = $props()
+  provideJournalRequest(untrack(() => request))
+  const { appearance, applyAppearance, rememberAppearance } = provideAppearance(createAppearance(untrack(() => accountKey)))
   let week = $state<Week | HabitWeek>()
   let habits = $state<Definition[]>()
   let habit = $state<number>()
@@ -35,7 +39,7 @@
   let analytics = $state(false)
   let trendState = $state<TrendRoute>()
   let trendReturn = $state<string>()
-  const trendKey = 'hindsight.trends'
+  const trendKey = untrack(() => 'hindsight.trends' + (accountKey ? '.' + accountKey : ''))
   function savedTrends() {
     try {
       const link = sessionStorage.getItem(trendKey)
@@ -175,8 +179,16 @@
     else location.hash = hash
   }
 
+  function hasDrafts() {
+    return Boolean(dirty || otherDrafts || habitDrafts.size || question.wording || marking)
+  }
+
+  function confirmSignOut() {
+    if (!hasDrafts() || confirm('Sign out and discard unsaved edits?')) signOut?.()
+  }
+
   function warn(event: BeforeUnloadEvent) {
-    if (dirty || otherDrafts || habitDrafts.size || question.wording || marking) {
+    if (hasDrafts()) {
       event.preventDefault()
       event.returnValue = true
     }
@@ -218,6 +230,13 @@
     <option value="light">Light</option>
     <option value="dark">Dark</option>
   </select>
+  {#if signOut}
+    <div class="account-controls">
+      <a href="/">Account</a>
+      {#if healthSetup}<a href="/health-setup">Apple Health setup</a>{/if}
+      <button type="button" onclick={confirmSignOut}>Sign out</button>
+    </div>
+  {/if}
 </header>
 
 <main>
@@ -377,6 +396,7 @@
 </main>
 
 <style>
+  .account-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
   .analytics-views { margin-bottom: 20px; border-bottom: var(--rule); }
   .analytics-views a { border-radius: 0; border-bottom: 2px solid transparent; padding: 8px 14px; }
   .analytics-views a[aria-current] { color: var(--green); background: transparent; border-color: var(--green); }

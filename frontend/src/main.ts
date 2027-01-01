@@ -1,9 +1,15 @@
 import { mount } from 'svelte'
 import App from './App.svelte'
-import { live } from './lib/live.ts'
+import { legacyRequest, liveJournal } from './lib/live.ts'
+import { startHousehold } from './lib/household.ts'
 import './app.css'
 
-mount(App, {
-  target: document.getElementById('app')!,
-  props: { journal: live },
-})
+const target = document.getElementById('app')!
+if (location.pathname === '/journal') {
+  startHousehold(target, document.getElementById('session-notice')!)
+} else {
+  mount(App, {
+    target,
+    props: { journal: liveJournal(legacyRequest), request: legacyRequest },
+  })
+}

@@ -3,7 +3,7 @@
 use axum::serve::Listener;
 use std::{
     env, fs, io,
-    net::{IpAddr, Ipv4Addr, SocketAddr},
+    net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4},
     os::unix::fs::PermissionsExt,
     path::Path,
     sync::Arc,
@@ -26,7 +26,7 @@ use tokio_rustls::{
 
 pub struct TlsListener {
     tcp: TcpListener,
-    peer: Ipv4Addr,
+    peers: Vec<Ipv4Addr>,
     tls: TlsAcceptor,
 }
 
@@ -72,7 +72,7 @@ pub async fn listen() -> Result<TlsListener, &'static str> {
         .map_err(|_| "Cannot bind HTTPS uploads")?;
     Ok(TlsListener {
         tcp,
-        peer,
+        peers: vec![peer],
         tls: TlsAcceptor::from(Arc::new(config)),
     })
 }
@@ -86,9 +86,54 @@ pub async fn listen_preview(chain: &Path, key: &Path) -> Result<TlsListener, &'s
         .map_err(|_| "Cannot bind sign-in preview")?;
     Ok(TlsListener {
         tcp,
-        peer: loopback,
+        peers: vec![loopback],
         tls: TlsAcceptor::from(Arc::new(config)),
     })
+}
+
+pub async fn listen_pilot(
+    browser_address: &str,
+    upload_port: &str,
+    peer_addresses: &str,
+    chain: &Path,
+    key: &Path,
+) -> Result<(TlsListener, TlsListener), &'static str> {
+    let bind: SocketAddrV4 = browser_address
+        .parse()
+        .map_err(|_| "Use an explicit private IPv4 and port")?;
+    let host = private(&bind.ip().to_string()).ok_or("Use an explicit private IPv4 and port")?;
+    let port: u16 = upload_port
+        .parse()
+        .map_err(|_| "Invalid pilot upload port")?;
+    let peers = peer_addresses
+        .split(',')
+        .map(private)
+        .collect::<Option<Vec<_>>>()
+        .filter(|peers| {
+            peers.len() <= 16 && peers.iter().all(|p| p.is_loopback() == host.is_loopback())
+        })
+        .ok_or("List up to 16 permitted IPv4 peers on the selected network")?;
+    let config = tls_config(chain, key, Some(ServerName::from(IpAddr::V4(host))))
+        .ok_or("Invalid pilot certificate or private key for the selected IP address")?;
+    let tls = TlsAcceptor::from(Arc::new(config));
+    let browser = TcpListener::bind(bind)
+        .await
+        .map_err(|_| "Cannot bind pilot journal")?;
+    let upload = TcpListener::bind((host, port))
+        .await
+        .map_err(|_| "Cannot bind pilot uploads")?;
+    Ok((
+        TlsListener {
+            tcp: browser,
+            peers: peers.clone(),
+            tls: tls.clone(),
+        },
+        TlsListener {
+            tcp: upload,
+            peers,
+            tls,
+        },
+    ))
 }
 
 impl Listener for TlsListener {
@@ -98,7 +143,7 @@ impl Listener for TlsListener {
     async fn accept(&mut self) -> (Self::Io, Self::Addr) {
         loop {
             let (socket, addr) = Listener::accept(&mut self.tcp).await;
-            if addr.ip() != IpAddr::V4(self.peer) {
+            if !matches!(addr.ip(), IpAddr::V4(peer) if self.peers.contains(&peer)) {
                 continue;
             }
             if let Ok(Ok(stream)) = timeout(Duration::from_secs(5), self.tls.accept(socket)).await {

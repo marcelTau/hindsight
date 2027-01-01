@@ -1,23 +1,26 @@
 mod analytics;
 mod events;
 mod habits;
+mod health_setup;
 pub mod imports;
+pub mod journal_access;
 mod measurement_api;
 pub mod measurements;
 mod writing;
 
 use axum::{
     Json, Router,
-    extract::{Path, Query, State, rejection::JsonRejection},
-    http::{StatusCode, Uri},
+    extract::{Path, Query, rejection::JsonRejection},
+    http::{HeaderValue, StatusCode, Uri},
     response::{IntoResponse, Response},
     routing::get,
 };
 use chrono::{Days, NaiveDate};
+use journal_access::{Journal, JournalContext, Scope};
 use serde_json::{Value, json};
 use sqlx::{
     Row, SqliteConnection, SqlitePool,
-    sqlite::{SqliteConnectOptions, SqlitePoolOptions},
+    sqlite::{SqliteConnectOptions, SqlitePoolOptions, SqliteRow},
 };
 
 pub async fn open(file: &std::path::Path) -> Result<SqlitePool, sqlx::Error> {
@@ -54,6 +57,33 @@ pub async fn open(file: &std::path::Path) -> Result<SqlitePool, sqlx::Error> {
 }
 
 pub fn router(pool: SqlitePool) -> Router {
+    journal_routes().with_state(Journal::legacy(pool))
+}
+
+pub fn household_router(
+    pool: SqlitePool,
+    origin: HeaderValue,
+    clock: impl Fn() -> i64 + Send + Sync + 'static,
+) -> Router {
+    journal_routes().with_state(Journal::household(pool, origin, clock))
+}
+
+pub fn household_pilot_router(
+    pool: SqlitePool,
+    origin: HeaderValue,
+    upload_endpoint: String,
+    clock: impl Fn() -> i64 + Send + Sync + 'static,
+) -> Result<Router, &'static str> {
+    let setup = health_setup::routes(
+        origin.to_str().map_err(|_| "Invalid origin")?,
+        upload_endpoint,
+    )?;
+    Ok(journal_routes()
+        .merge(setup)
+        .with_state(Journal::household(pool, origin, clock)))
+}
+
+fn journal_routes() -> Router<Journal> {
     Router::new()
         .merge(analytics::routes())
         .merge(events::routes())
@@ -62,7 +92,6 @@ pub fn router(pool: SqlitePool) -> Router {
         .merge(writing::routes())
         .route("/api/v1/days/{day}", get(read).patch(edit))
         .route("/api/v1/comparisons/steps", get(compare))
-        .with_state(pool)
 }
 
 struct Error(StatusCode, String, &'static str);
@@ -129,15 +158,32 @@ fn requested_range(uri: &Uri) -> Result<(NaiveDate, NaiveDate), Error> {
 
 type Reply = Result<Json<Value>, Error>;
 
-async fn load(db: &mut SqliteConnection, day: &str) -> Reply {
-    let (tags, reflections) = writing::load(db, day).await?;
-    let row = sqlx::query(
-        "SELECT note,happiness,total,unit,source,observed_at
-        FROM (SELECT ? AS day) LEFT JOIN days USING(day) LEFT JOIN steps USING(day)",
-    )
-    .bind(day)
-    .fetch_one(db)
-    .await?;
+async fn day_row(
+    db: &mut SqliteConnection,
+    scope: Scope,
+    day: &str,
+) -> Result<SqliteRow, sqlx::Error> {
+    let query = match scope {
+        Scope::Legacy => sqlx::query(
+            "SELECT note,happiness,total,unit,source,observed_at
+             FROM (SELECT ? AS day) LEFT JOIN days USING(day) LEFT JOIN steps USING(day)",
+        )
+        .bind(day),
+        Scope::Household(account) => sqlx::query(
+            "SELECT d.note,d.happiness,s.total,s.unit,s.source,s.observed_at
+             FROM (SELECT ?1 AS day) AS requested
+             LEFT JOIN days AS d ON d.day = requested.day AND d.account_id = ?2
+             LEFT JOIN steps AS s ON s.day = requested.day AND s.account_id = ?2",
+        )
+        .bind(day)
+        .bind(account),
+    };
+    query.fetch_one(db).await
+}
+
+async fn load(db: &mut SqliteConnection, scope: Scope, day: &str) -> Reply {
+    let (tags, reflections) = writing::load(db, scope, day).await?;
+    let row = day_row(db, scope, day).await?;
     let steps = row.try_get::<Option<i32>, _>("total")?.map(|total| {
         json!({
             "total":total,"unit":row.get::<String,_>("unit"),"source":row.get::<String,_>("source"),
@@ -150,14 +196,16 @@ async fn load(db: &mut SqliteConnection, day: &str) -> Reply {
     ))
 }
 
-async fn read(State(pool): State<SqlitePool>, Path(day): Path<String>) -> Reply {
+async fn read(context: JournalContext, Path(day): Path<String>) -> Reply {
     date(&day, "day")?;
-    let mut conn = pool.acquire().await?;
-    load(&mut conn, &day).await
+    let (mut tx, scope) = context.read().await?;
+    let result = load(&mut tx, scope, &day).await?;
+    tx.commit().await?;
+    Ok(result)
 }
 
 async fn edit(
-    State(pool): State<SqlitePool>,
+    context: JournalContext,
     Path(day): Path<String>,
     body: Result<Json<Value>, JsonRejection>,
 ) -> Reply {
@@ -189,14 +237,22 @@ async fn edit(
             return Err(invalid(key));
         }
     }
-    let mut tx = pool.begin().await?;
+    let (mut tx, scope) = context.write().await?;
     if fields.contains_key("note") || fields.contains_key("happiness") {
-        sqlx::query(
-            "INSERT INTO days(day,note,happiness) VALUES(?,?,?)
-            ON CONFLICT(day) DO UPDATE SET
-            note=CASE WHEN ? THEN excluded.note ELSE days.note END,
-            happiness=CASE WHEN ? THEN excluded.happiness ELSE days.happiness END",
-        )
+        let query = sqlx::query(match scope {
+            Scope::Legacy => {
+                "INSERT INTO days(day,note,happiness) VALUES(?,?,?)
+                 ON CONFLICT(day) DO UPDATE SET
+                 note=CASE WHEN ? THEN excluded.note ELSE days.note END,
+                 happiness=CASE WHEN ? THEN excluded.happiness ELSE days.happiness END"
+            }
+            Scope::Household(_) => {
+                "INSERT INTO days(day,note,happiness,account_id) VALUES(?1,?2,?3,?6)
+                 ON CONFLICT(account_id,day) DO UPDATE SET
+                 note=CASE WHEN ?4 THEN excluded.note ELSE days.note END,
+                 happiness=CASE WHEN ?5 THEN excluded.happiness ELSE days.happiness END"
+            }
+        })
         .bind(&day)
         .bind(
             body["note"]
@@ -206,15 +262,18 @@ async fn edit(
         )
         .bind(body["happiness"].as_i64())
         .bind(fields.contains_key("note"))
-        .bind(fields.contains_key("happiness"))
-        .execute(&mut *tx)
-        .await?;
+        .bind(fields.contains_key("happiness"));
+        let query = match scope {
+            Scope::Legacy => query,
+            Scope::Household(account) => query.bind(account),
+        };
+        query.execute(&mut *tx).await?;
     }
     if let Some(steps) = fields.get("steps") {
-        measurements::manual_total(&mut tx, &day, "steps", steps.as_i64()).await?;
+        measurements::manual_total_scoped(&mut tx, scope, &day, "steps", steps.as_i64()).await?;
     }
-    writing::edit(&mut tx, &day, &body).await?;
-    let result = load(&mut tx, &day).await?;
+    writing::edit(&mut tx, scope, &day, &body).await?;
+    let result = load(&mut tx, scope, &day).await?;
     tx.commit().await?;
     Ok(result)
 }
@@ -249,10 +308,7 @@ fn week_dates(start: NaiveDate) -> Result<Vec<String>, Error> {
         .collect()
 }
 
-async fn compare(
-    State(pool): State<SqlitePool>,
-    Query(params): Query<Vec<(String, String)>>,
-) -> Reply {
+async fn compare(context: JournalContext, Query(params): Query<Vec<(String, String)>>) -> Reply {
     let mut start = None;
     let mut threshold = None;
     for (key, value) in params {
@@ -270,15 +326,11 @@ async fn compare(
     let mut above = Group::default();
     let mut below = Group::default();
     let mut excluded = Vec::new();
-    let mut tx = pool.begin().await?;
+    let (mut tx, scope) = context.read().await?;
     for day in week_dates(start)? {
-        let (score, total): (Option<i32>, Option<i32>) = sqlx::query_as(
-            "SELECT happiness, total
-             FROM (SELECT ? AS day) LEFT JOIN days USING(day) LEFT JOIN steps USING(day)",
-        )
-        .bind(&day)
-        .fetch_one(&mut *tx)
-        .await?;
+        let row = day_row(&mut tx, scope, &day).await?;
+        let score: Option<i32> = row.try_get("happiness")?;
+        let total: Option<i32> = row.try_get("total")?;
         days.push(json!({"day":day,"happiness":score,"steps":total}));
         if let (Some(score), Some(total)) = (score, total) {
             let group = if total >= threshold {

@@ -1,14 +1,19 @@
-use super::{Error, Group, Reply, date, invalid, week_dates};
 use axum::{
     Json, Router,
-    extract::{Path, Query, State, rejection::JsonRejection},
+    extract::{Path, Query, rejection::JsonRejection},
     http::StatusCode,
     routing::{get, patch, put},
 };
 use serde_json::{Value, json};
-use sqlx::{Row, SqliteConnection, SqlitePool, sqlite::SqliteRow};
+use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
-pub(super) fn routes() -> Router<SqlitePool> {
+use crate::{
+    Error, Group, Reply, date, invalid,
+    journal_access::{Journal, JournalContext, Scope},
+    week_dates,
+};
+
+pub(super) fn routes() -> Router<Journal> {
     Router::new()
         .route("/api/v1/habits", get(week).post(create))
         .route("/api/v1/habits/{id}", patch(update))
@@ -51,34 +56,52 @@ pub(super) fn definition(row: &SqliteRow) -> Result<Value, Error> {
     }))
 }
 
-async fn create(State(pool): State<SqlitePool>, body: Body) -> Reply {
+async fn create(context: JournalContext, body: Body) -> Reply {
     let body = fields(body, &["name", "start_day"])?;
     let start = body["start_day"]
         .as_str()
         .ok_or_else(|| invalid("start_day"))?;
     date(start, "start_day")?;
-    let row = sqlx::query("INSERT INTO habits(name,start_day) VALUES(?,?) RETURNING *")
-        .bind(name(&body["name"])?)
-        .bind(start)
-        .fetch_one(&pool)
-        .await?;
-    Ok(Json(definition(&row)?))
+    let name = name(&body["name"])?;
+    let (mut tx, scope) = context.write().await?;
+    let query = match scope {
+        Scope::Legacy => sqlx::query("INSERT INTO habits(name,start_day) VALUES(?,?) RETURNING *"),
+        Scope::Household(account_id) => {
+            sqlx::query("INSERT INTO habits(account_id,name,start_day) VALUES(?,?,?) RETURNING *")
+                .bind(account_id)
+        }
+    };
+    let row = query.bind(name).bind(start).fetch_one(&mut *tx).await?;
+    let result = definition(&row)?;
+    tx.commit().await?;
+    Ok(Json(result))
 }
 
-async fn period(db: &mut SqliteConnection, id: i64) -> Result<(String, Option<String>), Error> {
-    sqlx::query_as("SELECT start_day,end_day FROM habits WHERE id=?")
+async fn period(
+    db: &mut SqliteConnection,
+    scope: Scope,
+    id: i64,
+) -> Result<(String, Option<String>), Error> {
+    let query = match scope {
+        Scope::Legacy => sqlx::query_as("SELECT start_day,end_day FROM habits WHERE id=?"),
+        Scope::Household(account_id) => {
+            sqlx::query_as("SELECT start_day,end_day FROM habits WHERE account_id=? AND id=?")
+                .bind(account_id)
+        }
+    };
+    query
         .bind(id)
         .fetch_optional(db)
         .await?
         .ok_or_else(|| Error(StatusCode::NOT_FOUND, "id".into(), "not_found"))
 }
 
-async fn update(State(pool): State<SqlitePool>, Path(id): Path<String>, body: Body) -> Reply {
+async fn update(context: JournalContext, Path(id): Path<String>, body: Body) -> Reply {
     let id = id.parse::<i64>().map_err(|_| invalid("id"))?;
     let body = fields(body, &["name", "start_day", "end_day"])?;
     let rename = body.get("name").map(name).transpose()?;
-    let mut tx = pool.begin().await?;
-    let (original, archived) = period(&mut tx, id).await?;
+    let (mut tx, scope) = context.write().await?;
+    let (original, archived) = period(&mut tx, scope, id).await?;
     let start = if let Some(value) = body.get("start_day") {
         let day = value.as_str().ok_or_else(|| invalid("start_day"))?;
         date(day, "start_day")?;
@@ -97,13 +120,16 @@ async fn update(State(pool): State<SqlitePool>, Path(id): Path<String>, body: Bo
         if day < start {
             return Err(invalid("end_day"));
         }
-        let later: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM habit_outcomes WHERE habit_id=? AND day>?)",
-        )
-        .bind(id)
-        .bind(day)
-        .fetch_one(&mut *tx)
-        .await?;
+        let query = match scope {
+            Scope::Legacy => sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM habit_outcomes WHERE habit_id=? AND day>?)",
+            ),
+            Scope::Household(account_id) => sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM habit_outcomes WHERE account_id=? AND habit_id=? AND day>?)",
+            )
+            .bind(account_id),
+        };
+        let later: bool = query.bind(id).bind(day).fetch_one(&mut *tx).await?;
         if later || archived.is_some_and(|existing| existing != day) {
             return Err(Error(
                 StatusCode::CONFLICT,
@@ -113,30 +139,45 @@ async fn update(State(pool): State<SqlitePool>, Path(id): Path<String>, body: Bo
         }
         end = Some(day);
     }
-    let row = sqlx::query(
-        "UPDATE habits SET name=coalesce(?,name), start_day=?, end_day=coalesce(?,end_day)
-        WHERE id=? RETURNING *",
-    )
-    .bind(rename)
-    .bind(start)
-    .bind(end)
-    .bind(id)
-    .fetch_one(&mut *tx)
-    .await?;
+    let query = match scope {
+        Scope::Legacy => sqlx::query(
+            "UPDATE habits SET name=coalesce(?,name), start_day=?, end_day=coalesce(?,end_day)
+             WHERE id=? RETURNING *",
+        ),
+        Scope::Household(account_id) => sqlx::query(
+            "UPDATE habits SET name=coalesce(?2,name), start_day=?3, end_day=coalesce(?4,end_day)
+             WHERE account_id=?1 AND id=?5 RETURNING *",
+        )
+        .bind(account_id),
+    };
+    let row = query
+        .bind(rename)
+        .bind(start)
+        .bind(end)
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
     let result = definition(&row)?;
     tx.commit().await?;
     Ok(Json(result))
 }
 
-async fn list(db: &mut SqliteConnection, day: &str) -> Reply {
-    let rows = sqlx::query(
-        "SELECT h.*, ?1 >= start_day AND (end_day IS NULL OR ?1 <= end_day) AS active, outcome
-         FROM habits h LEFT JOIN habit_outcomes o ON h.id=o.habit_id AND o.day=?1
-         ORDER BY h.id",
-    )
-    .bind(day)
-    .fetch_all(db)
-    .await?;
+async fn list(db: &mut SqliteConnection, scope: Scope, day: &str) -> Reply {
+    let query = match scope {
+        Scope::Legacy => sqlx::query(
+            "SELECT h.*, ?1 >= start_day AND (end_day IS NULL OR ?1 <= end_day) AS active, outcome
+             FROM habits h LEFT JOIN habit_outcomes o ON h.id=o.habit_id AND o.day=?1
+             ORDER BY h.id",
+        ),
+        Scope::Household(account_id) => sqlx::query(
+            "SELECT h.*, ?2 >= start_day AND (end_day IS NULL OR ?2 <= end_day) AS active, outcome
+             FROM habits h LEFT JOIN habit_outcomes o
+                 ON h.account_id=o.account_id AND h.id=o.habit_id AND o.day=?2
+             WHERE h.account_id=?1 ORDER BY h.id",
+        )
+        .bind(account_id),
+    };
+    let rows = query.bind(day).fetch_all(db).await?;
     let mut habits = Vec::new();
     for row in rows {
         let mut item = definition(&row)?;
@@ -147,10 +188,12 @@ async fn list(db: &mut SqliteConnection, day: &str) -> Reply {
     Ok(Json(json!({"day":day,"habits":habits})))
 }
 
-async fn read(State(pool): State<SqlitePool>, Path(day): Path<String>) -> Reply {
+async fn read(context: JournalContext, Path(day): Path<String>) -> Reply {
     date(&day, "day")?;
-    let mut conn = pool.acquire().await?;
-    list(&mut conn, &day).await
+    let (mut tx, scope) = context.read().await?;
+    let result = list(&mut tx, scope, &day).await?;
+    tx.commit().await?;
+    Ok(result)
 }
 
 fn requested_week(params: &[(String, String)]) -> Result<Vec<String>, Error> {
@@ -163,23 +206,33 @@ fn requested_week(params: &[(String, String)]) -> Result<Vec<String>, Error> {
     week_dates(date(start, "start")?)
 }
 
-async fn week(
-    State(pool): State<SqlitePool>,
-    Query(params): Query<Vec<(String, String)>>,
-) -> Reply {
+async fn week(context: JournalContext, Query(params): Query<Vec<(String, String)>>) -> Reply {
     let dates = requested_week(&params)?;
     // Return only habits overlapping this week, even when none of their boxes are checked.
-    let rows = sqlx::query(
-        "SELECT h.*, o.day FROM habits h
-         LEFT JOIN habit_outcomes o ON h.id=o.habit_id AND o.outcome='completed'
-             AND o.day BETWEEN ?1 AND ?2
-         WHERE h.start_day<=?2 AND (h.end_day IS NULL OR h.end_day>=?1)
-         ORDER BY h.id, o.day",
-    )
-    .bind(&dates[0])
-    .bind(&dates[6])
-    .fetch_all(&pool)
-    .await?;
+    let (mut tx, scope) = context.read().await?;
+    let query = match scope {
+        Scope::Legacy => sqlx::query(
+            "SELECT h.*, o.day FROM habits h
+             LEFT JOIN habit_outcomes o ON h.id=o.habit_id AND o.outcome='completed'
+                 AND o.day BETWEEN ?1 AND ?2
+             WHERE h.start_day<=?2 AND (h.end_day IS NULL OR h.end_day>=?1)
+             ORDER BY h.id, o.day",
+        ),
+        Scope::Household(account_id) => sqlx::query(
+            "SELECT h.*, o.day FROM habits h
+             LEFT JOIN habit_outcomes o ON h.account_id=o.account_id AND h.id=o.habit_id
+                 AND o.outcome='completed' AND o.day BETWEEN ?2 AND ?3
+             WHERE h.account_id=?1 AND h.start_day<=?3 AND (h.end_day IS NULL OR h.end_day>=?2)
+             ORDER BY h.id, o.day",
+        )
+        .bind(account_id),
+    };
+    let rows = query
+        .bind(&dates[0])
+        .bind(&dates[6])
+        .fetch_all(&mut *tx)
+        .await?;
+    tx.commit().await?;
     let mut habits = Vec::new();
     for group in rows.chunk_by(|a, b| a.get::<i64, _>("id") == b.get::<i64, _>("id")) {
         let mut item = definition(&group[0])?;
@@ -194,7 +247,7 @@ async fn week(
 }
 
 async fn compare(
-    State(pool): State<SqlitePool>,
+    context: JournalContext,
     Path(id): Path<String>,
     Query(params): Query<Vec<(String, String)>>,
 ) -> Reply {
@@ -206,18 +259,24 @@ async fn compare(
     let mut excluded = Vec::new();
     let mut outside = Vec::new();
     let mut days = Vec::new();
-    let mut tx = pool.begin().await?;
-    let (first, last) = period(&mut tx, id).await?;
+    let (mut tx, scope) = context.read().await?;
+    let (first, last) = period(&mut tx, scope, id).await?;
     for day in dates {
-        let (score, outcome): (Option<i32>, Option<String>) = sqlx::query_as(
-            "SELECT happiness, outcome FROM (SELECT ?1 AS day) d
-             LEFT JOIN days USING(day)
-             LEFT JOIN habit_outcomes o ON o.day=d.day AND o.habit_id=?2",
-        )
-        .bind(&day)
-        .bind(id)
-        .fetch_one(&mut *tx)
-        .await?;
+        let query = match scope {
+            Scope::Legacy => sqlx::query_as(
+                "SELECT happiness, outcome FROM (SELECT ?1 AS day) d
+                 LEFT JOIN days USING(day)
+                 LEFT JOIN habit_outcomes o ON o.day=d.day AND o.habit_id=?2",
+            ),
+            Scope::Household(account_id) => sqlx::query_as(
+                "SELECT happiness, outcome FROM (SELECT ?1 AS account_id, ?2 AS day) d
+                 LEFT JOIN days j ON j.account_id=d.account_id AND j.day=d.day
+                 LEFT JOIN habit_outcomes o ON o.account_id=d.account_id AND o.day=d.day AND o.habit_id=?3",
+            )
+            .bind(account_id),
+        };
+        let (score, outcome): (Option<i32>, Option<String>) =
+            query.bind(&day).bind(id).fetch_one(&mut *tx).await?;
         // A date before creation or after the last active day is outside
         // coverage, even when the writer rated that day.
         let reason = if day < first || last.as_ref().is_some_and(|end| &day > end) {
@@ -247,40 +306,53 @@ async fn compare(
 }
 
 async fn record(
-    State(pool): State<SqlitePool>,
+    context: JournalContext,
     Path((day, id)): Path<(String, String)>,
     body: Body,
 ) -> Reply {
     date(&day, "day")?;
     let id = id.parse::<i64>().map_err(|_| invalid("id"))?;
     let body = fields(body, &["outcome"])?;
-    let mut tx = pool.begin().await?;
-    let (start, end) = period(&mut tx, id).await?;
+    let (mut tx, scope) = context.write().await?;
+    let (start, end) = period(&mut tx, scope, id).await?;
     if day < start || end.is_some_and(|last| day > last) {
         return Err(invalid("day"));
     }
     match &body["outcome"] {
         Value::Null => {
-            sqlx::query("DELETE FROM habit_outcomes WHERE habit_id=? AND day=?")
+            let query = match scope {
+                Scope::Legacy => {
+                    sqlx::query("DELETE FROM habit_outcomes WHERE habit_id=? AND day=?")
+                }
+                Scope::Household(account_id) => sqlx::query(
+                    "DELETE FROM habit_outcomes WHERE account_id=? AND habit_id=? AND day=?",
+                )
+                .bind(account_id),
+            };
+            query.bind(id).bind(&day).execute(&mut *tx).await?;
+        }
+        Value::String(value) if matches!(value.as_str(), "completed" | "skipped") => {
+            let query = match scope {
+                Scope::Legacy => sqlx::query(
+                    "INSERT INTO habit_outcomes(habit_id,day,outcome) VALUES(?,?,?)
+                     ON CONFLICT(habit_id,day) DO UPDATE SET outcome=excluded.outcome",
+                ),
+                Scope::Household(account_id) => sqlx::query(
+                    "INSERT INTO habit_outcomes(account_id,habit_id,day,outcome) VALUES(?,?,?,?)
+                     ON CONFLICT(account_id,habit_id,day) DO UPDATE SET outcome=excluded.outcome",
+                )
+                .bind(account_id),
+            };
+            query
                 .bind(id)
                 .bind(&day)
+                .bind(value)
                 .execute(&mut *tx)
                 .await?;
         }
-        Value::String(value) if matches!(value.as_str(), "completed" | "skipped") => {
-            sqlx::query(
-                "INSERT INTO habit_outcomes(habit_id,day,outcome) VALUES(?,?,?)
-                ON CONFLICT(habit_id,day) DO UPDATE SET outcome=excluded.outcome",
-            )
-            .bind(id)
-            .bind(&day)
-            .bind(value)
-            .execute(&mut *tx)
-            .await?;
-        }
         _ => return Err(invalid("outcome")),
     }
-    let result = list(&mut tx, &day).await?;
+    let result = list(&mut tx, scope, &day).await?;
     tx.commit().await?;
     Ok(result)
 }

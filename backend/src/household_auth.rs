@@ -15,23 +15,21 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+#[cfg(test)]
+use hindsight::journal_access::BINDING;
+use hindsight::journal_access::{COOKIE, IDLE_SECONDS, cookie, matches_origin, session_binding};
+pub(crate) use hindsight::journal_access::{digest, random_token, valid_token};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
-use sqlx::{ConnectOptions, Connection, SqliteConnection};
+use sqlx::{SqlitePool, sqlite::SqlitePoolOptions};
 use std::{
     collections::HashMap,
-    fmt::Write,
     path::Path,
     sync::Arc,
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::{Mutex, Semaphore};
-use tokio_rustls::rustls::crypto::ring;
 use zeroize::Zeroizing;
 
-const COOKIE: &str = "__Host-hindsight";
-const BINDING: &str = "x-hindsight-session";
-const IDLE_SECONDS: i64 = 30 * 60;
 const MAX_SESSION_SECONDS: i64 = 12 * 60 * 60;
 const RATE_WINDOW_SECONDS: i64 = 60;
 const MAX_ATTEMPTS_PER_LOGIN: u8 = 6;
@@ -42,16 +40,22 @@ const VERIFIER_PREFIX: &str = "$argon2id$v=19$m=19456,t=2,p=1$";
 pub(crate) enum Preview {
     SignIn,
     Accounts,
+    Journal,
+    Pilot,
 }
 
 impl Preview {
     fn manages_accounts(self) -> bool {
-        matches!(self, Self::Accounts)
+        !matches!(self, Self::SignIn)
+    }
+
+    pub(crate) fn shows_journal(self) -> bool {
+        matches!(self, Self::Journal | Self::Pilot)
     }
 }
 
 struct AuthState {
-    connection: Mutex<SqliteConnection>,
+    pool: SqlitePool,
     origin: HeaderValue,
     dummy_verifier: String,
     workers: Arc<Semaphore>,
@@ -105,9 +109,7 @@ impl AuthState {
     }
 
     fn check_origin(&self, headers: &HeaderMap) -> Result<(), StatusCode> {
-        let origins = headers.get_all(header::ORIGIN);
-        let mut origins = origins.iter();
-        if origins.next() == Some(&self.origin) && origins.next().is_none() {
+        if matches_origin(headers, &self.origin) {
             Ok(())
         } else {
             Err(StatusCode::FORBIDDEN)
@@ -141,7 +143,9 @@ struct Credentials {
 #[derive(Serialize)]
 struct Session {
     login: String,
+    account_key: String,
     binding: String,
+    health_setup: bool,
 }
 
 pub(crate) async fn router(
@@ -150,9 +154,55 @@ pub(crate) async fn router(
     origin: String,
     preview: Preview,
 ) -> Result<Router, &'static str> {
-    Ok(routes(
-        open(directory, expected_instance, origin, preview).await?,
-    ))
+    let state = open(directory, expected_instance, origin, preview).await?;
+    let auth = routes(state.clone());
+    if preview.shows_journal() {
+        let pool = state.pool.clone();
+        let origin = state.origin.clone();
+        Ok(
+            auth.merge(hindsight::household_router(pool, origin, move || {
+                state.now()
+            })),
+        )
+    } else {
+        Ok(auth)
+    }
+}
+
+pub(crate) async fn pilot_routers(
+    directory: &Path,
+    expected_instance: &str,
+    origin: String,
+    upload_endpoint: String,
+) -> Result<(Router, Router), &'static str> {
+    let state = open(directory, expected_instance, origin, Preview::Pilot).await?;
+    hindsight::imports::initialize_devices(&state.pool)
+        .await
+        .map_err(|_| "Cannot initialize household upload storage")?;
+    let auth = routes(state.clone());
+    let pool = state.pool.clone();
+    let upload = hindsight::imports::household_router(pool.clone());
+    let browser = hindsight::household_pilot_router(
+        pool,
+        state.origin.clone(),
+        upload_endpoint,
+        move || state.now(),
+    )?;
+    Ok((auth.merge(browser), upload))
+}
+
+pub(crate) async fn operator_pool(
+    directory: &Path,
+    expected_instance: &str,
+) -> Result<SqlitePool, &'static str> {
+    let state = open(
+        directory,
+        expected_instance,
+        "https://127.0.0.1".to_owned(),
+        Preview::Accounts,
+    )
+    .await?;
+    Ok(state.pool.clone())
 }
 
 fn routes(state: Arc<AuthState>) -> Router {
@@ -177,10 +227,34 @@ async fn open(
     origin: String,
     preview: Preview,
 ) -> Result<Arc<AuthState>, &'static str> {
-    let mut connection = prepared_options(directory, expected)?
+    let options = prepared_options(directory, expected)?
         .read_only(!preview.manages_accounts())
-        .pragma("temp_store", "MEMORY")
-        .connect()
+        .pragma("temp_store", "MEMORY");
+    // Use one connection so the authorization check and each journal operation
+    // see the same ephemeral sessions. A lost connection requires new sign-ins.
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .min_connections(1)
+        .idle_timeout(None)
+        .max_lifetime(None)
+        .after_connect(|connection, _| {
+            Box::pin(async move {
+                sqlx::query(
+                    "CREATE TEMP TABLE preview_sessions (
+                    token_digest BLOB PRIMARY KEY NOT NULL,
+                    account_id INTEGER NOT NULL,
+                    revision INTEGER NOT NULL,
+                    binding TEXT NOT NULL,
+                    idle_until INTEGER NOT NULL,
+                    expires_at INTEGER NOT NULL
+                ) STRICT",
+                )
+                .execute(connection)
+                .await?;
+                Ok(())
+            })
+        })
+        .connect_with(options)
         .await
         .map_err(|_| "Cannot open prepared journal")?;
     let matched: bool = sqlx::query_scalar(
@@ -193,32 +267,17 @@ async fn open(
     .bind(if preview.manages_accounts() { 9 } else { 8 })
     .bind(expected)
     .bind(preview.manages_accounts())
-    .fetch_one(&mut connection)
+    .fetch_one(&pool)
     .await
     .map_err(|_| "Cannot verify prepared journal")?;
     if !matched {
         return Err("Prepared journal does not match the expected instance");
     }
-    // Account operations can update credentials in the explicit accounts
-    // preview. The TEMP table drops sessions on restart in both previews.
-    sqlx::query(
-        "CREATE TEMP TABLE preview_sessions (
-            token_digest BLOB PRIMARY KEY NOT NULL,
-            account_id INTEGER NOT NULL,
-            revision INTEGER NOT NULL,
-            binding TEXT NOT NULL,
-            idle_until INTEGER NOT NULL,
-            expires_at INTEGER NOT NULL
-        ) STRICT",
-    )
-    .execute(&mut connection)
-    .await
-    .map_err(|_| "Cannot initialize preview sessions")?;
     let dummy_verifier = tokio::task::spawn_blocking(|| make_verifier(b"preview timing fixture"))
         .await
         .map_err(|_| "Cannot initialize password verification")??;
     Ok(Arc::new(AuthState {
-        connection: Mutex::new(connection),
+        pool,
         origin: HeaderValue::from_str(&origin).map_err(|_| "Invalid preview origin")?,
         dummy_verifier,
         workers: Arc::new(Semaphore::new(2)),
@@ -242,17 +301,17 @@ async fn login(
     if password.len() > 1024 {
         return Err(StatusCode::UNAUTHORIZED);
     }
-    let account: Option<(i64, i64, String)> = sqlx::query_as(
-        "SELECT id, credential_revision, password_verifier
+    let account: Option<(i64, i64, String, String)> = sqlx::query_as(
+        "SELECT id, credential_revision, account_key, password_verifier
          FROM accounts WHERE login = ? AND state = 'active' AND password_verifier IS NOT NULL",
     )
     .bind(key)
-    .fetch_optional(&mut *state.connection.lock().await)
+    .fetch_optional(&state.pool)
     .await
     .map_err(db_error)?;
     let (account, candidate) = match account {
-        Some((id, revision, verifier)) if verifier.starts_with(VERIFIER_PREFIX) => {
-            (Some((id, revision)), verifier)
+        Some((id, revision, account_key, verifier)) if verifier.starts_with(VERIFIER_PREFIX) => {
+            (Some((id, revision, account_key)), verifier)
         }
         _ => (None, state.dummy_verifier.clone()),
     };
@@ -262,12 +321,11 @@ async fn login(
     })
     .await
     .map_err(db_error)?;
-    let (id, revision) = account.filter(|_| valid).ok_or(StatusCode::UNAUTHORIZED)?;
+    let (id, revision, account_key) = account.filter(|_| valid).ok_or(StatusCode::UNAUTHORIZED)?;
     let token = random_token()?;
     let binding = random_token()?;
     let now = state.now();
-    let mut connection = state.connection.lock().await;
-    let mut tx = connection.begin().await.map_err(db_error)?;
+    let mut tx = state.pool.begin().await.map_err(db_error)?;
     sqlx::query("DELETE FROM temp.preview_sessions WHERE idle_until <= ? OR expires_at <= ?")
         .bind(now)
         .bind(now)
@@ -301,7 +359,9 @@ async fn login(
     tx.commit().await.map_err(db_error)?;
     let body = Session {
         login: key.to_owned(),
+        account_key,
         binding,
+        health_setup: matches!(state.preview, Preview::Pilot),
     };
     Ok((
         [(
@@ -319,15 +379,22 @@ async fn session(
 ) -> Result<Json<Session>, StatusCode> {
     let token = cookie(&headers).ok_or(StatusCode::UNAUTHORIZED)?;
     let now = state.now();
-    let session: Option<(String, String)> = sqlx::query_as(
-        "SELECT accounts.login, sessions.binding FROM temp.preview_sessions AS sessions
+    let session: Option<(String, String, String)> = sqlx::query_as(
+        "SELECT accounts.login, accounts.account_key, sessions.binding FROM temp.preview_sessions AS sessions
          JOIN accounts ON accounts.id = sessions.account_id AND accounts.credential_revision = sessions.revision
          WHERE token_digest = ? AND idle_until > ? AND expires_at > ? AND accounts.state = 'active'",
     )
     .bind(digest(token)).bind(now).bind(now)
-    .fetch_optional(&mut *state.connection.lock().await).await.map_err(db_error)?;
+    .fetch_optional(&state.pool).await.map_err(db_error)?;
     session
-        .map(|(login, binding)| Json(Session { login, binding }))
+        .map(|(login, account_key, binding)| {
+            Json(Session {
+                login,
+                account_key,
+                binding,
+                health_setup: matches!(state.preview, Preview::Pilot),
+            })
+        })
         .ok_or(StatusCode::UNAUTHORIZED)
 }
 
@@ -337,12 +404,12 @@ async fn logout(
 ) -> Result<Response, StatusCode> {
     state.check_origin(&headers)?;
     let token = cookie(&headers).ok_or(StatusCode::UNAUTHORIZED)?;
-    let binding = session_binding(&headers)?;
+    let binding = session_binding(&headers).ok_or(StatusCode::FORBIDDEN)?;
     let removed =
         sqlx::query("DELETE FROM temp.preview_sessions WHERE token_digest = ? AND binding = ?")
             .bind(digest(token))
             .bind(binding)
-            .execute(&mut *state.connection.lock().await)
+            .execute(&state.pool)
             .await
             .map_err(db_error)?;
     if removed.rows_affected() != 1 {
@@ -357,15 +424,6 @@ fn signed_out() -> Response {
         [(header::SET_COOKIE, session_cookie("", 0))],
     )
         .into_response()
-}
-
-fn session_binding(headers: &HeaderMap) -> Result<&str, StatusCode> {
-    let mut bindings = headers.get_all(BINDING).iter();
-    bindings
-        .next()
-        .and_then(|value| value.to_str().ok())
-        .filter(|binding| valid_token(binding) && bindings.next().is_none())
-        .ok_or(StatusCode::FORBIDDEN)
 }
 
 #[derive(Deserialize)]
@@ -412,7 +470,7 @@ async fn redeem(
     .await
     .map_err(db_error)?
     .map_err(db_error)?;
-    let mut connection = state.connection.lock().await;
+    let mut connection = state.pool.acquire().await.map_err(db_error)?;
     if account_lifecycle::redeem(
         &mut connection,
         action,
@@ -445,7 +503,7 @@ async fn change_password(
     let replacement = Zeroizing::new(input.new_password);
     state.check_origin(&headers)?;
     let token_digest = digest(cookie(&headers).ok_or(StatusCode::UNAUTHORIZED)?);
-    let binding = session_binding(&headers)?;
+    let binding = session_binding(&headers).ok_or(StatusCode::FORBIDDEN)?;
     if current.len() > 1024 || !valid_new_password(&replacement) || *current == *replacement {
         return Err(StatusCode::BAD_REQUEST);
     }
@@ -461,7 +519,7 @@ async fn change_password(
     .bind(binding)
     .bind(now)
     .bind(now)
-    .fetch_optional(&mut *state.connection.lock().await)
+    .fetch_optional(&state.pool)
     .await
     .map_err(db_error)?;
     let (id, revision, login, verifier) = account.ok_or(StatusCode::UNAUTHORIZED)?;
@@ -476,8 +534,11 @@ async fn change_password(
     .map_err(db_error)?
     .map_err(db_error)?
     .ok_or(StatusCode::UNAUTHORIZED)?;
-    let mut connection = state.connection.lock().await;
-    let mut tx = connection.begin().await.map_err(db_error)?;
+    let mut tx = state
+        .pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(db_error)?;
     let now = state.now();
     let updated = sqlx::query(
         "UPDATE accounts SET password_verifier = ?, credential_revision = credential_revision + 1
@@ -519,47 +580,6 @@ fn password_matches(verifier: &str, password: &[u8]) -> bool {
             .is_ok_and(|hash| Argon2::default().verify_password(password, &hash).is_ok())
 }
 
-fn cookie(headers: &HeaderMap) -> Option<&str> {
-    let mut found = None;
-    for header in headers.get_all(header::COOKIE) {
-        for field in header.to_str().ok()?.split(';') {
-            if let Some((name, value)) = field.trim().split_once('=')
-                && name == COOKIE
-            {
-                if found.is_some() || !valid_token(value) {
-                    return None;
-                }
-                found = Some(value);
-            }
-        }
-    }
-    found
-}
-
-fn valid_token(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-}
-
-pub(crate) fn random_token() -> Result<String, StatusCode> {
-    let mut bytes = [0; 32];
-    ring::default_provider()
-        .secure_random
-        .fill(&mut bytes)
-        .map_err(db_error)?;
-    let mut token = String::with_capacity(64);
-    for byte in bytes {
-        write!(token, "{byte:02x}").unwrap();
-    }
-    Ok(token)
-}
-
-pub(crate) fn digest(token: &str) -> Vec<u8> {
-    Sha256::digest(token.as_bytes()).to_vec()
-}
-
 fn session_cookie(token: &str, lifetime: i64) -> String {
     format!("{COOKIE}={token}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age={lifetime}")
 }
@@ -576,6 +596,7 @@ mod tests {
         http::Request,
     };
     use serde_json::{Value, json};
+    use sqlx::{ConnectOptions, Connection};
     use std::fs;
     use tower::ServiceExt;
 
@@ -653,6 +674,434 @@ mod tests {
             .status()
     }
 
+    async fn journal_request(
+        app: &Router,
+        method: &str,
+        path: &str,
+        browser: (&str, &str),
+        body: Value,
+        expected: StatusCode,
+    ) -> Value {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri(path)
+                    .header(header::ORIGIN, ORIGIN)
+                    .header(header::COOKIE, browser.0)
+                    .header(BINDING, browser.1)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+        assert_eq!(
+            status,
+            expected,
+            "{method} {path} {}",
+            String::from_utf8_lossy(&bytes)
+        );
+        if bytes.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&bytes).unwrap()
+        }
+    }
+
+    async fn sample_upload(router: &Router, token: &str, steps: i32) -> StatusCode {
+        router
+            .clone()
+            .oneshot(
+                Request::post("/imports/v1/health")
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        json!({
+                            "data":{"metrics":[{"name":"step_count","units":"count",
+                                "data":[{"qty":steps,"date":"2030-01-02 00:00:00 +0000"}]}]}
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+            .status()
+    }
+
+    #[tokio::test]
+    async fn journals_scope_every_route_to_the_bound_account() {
+        use crate::account_lifecycle::{Operation, operate};
+        use StatusCode as S;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let backup = tmp.path().join("backup.sqlite");
+        let legacy = hindsight::open(&backup).await.unwrap();
+        sqlx::query("INSERT INTO days(day, note) VALUES ('2030-01-02', 'Paper kite')")
+            .execute(&legacy)
+            .await
+            .unwrap();
+        legacy.close().await;
+        let directory = tmp.path().join("prepared");
+        let instance = crate::owner_adoption::prepare(&backup, &directory, "owner")
+            .await
+            .unwrap();
+        let mut db = prepared_options(&directory, &instance)
+            .unwrap()
+            .connect()
+            .await
+            .unwrap();
+        sqlx::query("UPDATE accounts SET state='active', password_verifier=?, credential_revision=1 WHERE login='owner'")
+            .bind(make_verifier(PASSWORD.as_bytes()).unwrap()).execute(&mut db).await.unwrap();
+        db.close().await.unwrap();
+        let invitation = operate(&directory, &instance, "member", Operation::Invite)
+            .await
+            .unwrap()
+            .unwrap();
+        let (app, uploader) = pilot_routers(
+            &directory,
+            &instance,
+            ORIGIN.to_owned(),
+            "https://127.0.0.1:12346/imports/v1/health".to_owned(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            account_request(
+                &app,
+                "/auth/invite",
+                ORIGIN,
+                "",
+                "",
+                json!({
+                    "code":invitation,"password":PASSWORD,
+                })
+            )
+            .await,
+            S::NO_CONTENT
+        );
+        let (owner_cookie, owner_session) = sign_in(&app, "owner", "").await;
+        let (member_cookie, member_session) = sign_in(&app, "member", "").await;
+        let owner = (
+            owner_cookie.as_str(),
+            owner_session["binding"].as_str().unwrap(),
+        );
+        let member = (
+            member_cookie.as_str(),
+            member_session["binding"].as_str().unwrap(),
+        );
+        assert_ne!(owner_session["account_key"], member_session["account_key"]);
+
+        let day = "2030-01-02";
+        let day_api = "/api/v1/days/2030-01-02";
+        let measures = "/api/v1/days/2030-01-02/measurements";
+        let trends = "/api/v1/analytics?start=2030-01-02&end=2030-01-02";
+        let events = "/api/v1/events?start=2030-01-02&end=2030-01-02";
+        let habits = "/api/v1/habits?start=2030-01-02";
+        let writing = "/api/v1/writing";
+        let steps = "/api/v1/comparisons/steps?start=2030-01-02&threshold=100";
+        let habit_options = format!("{day_api}/habits");
+        for path in [
+            day_api,
+            measures,
+            trends,
+            events,
+            habits,
+            writing,
+            steps,
+            &habit_options,
+            "/api/v1/questions/1",
+        ] {
+            journal_request(&app, "GET", path, ("", ""), Value::Null, S::UNAUTHORIZED).await;
+            journal_request(
+                &app,
+                "GET",
+                path,
+                (member.0, owner.1),
+                Value::Null,
+                S::UNAUTHORIZED,
+            )
+            .await;
+        }
+        let rejected = app
+            .clone()
+            .oneshot(
+                Request::patch(day_api)
+                    .header(header::ORIGIN, "https://wrong.invalid")
+                    .header(header::COOKIE, owner.0)
+                    .header(BINDING, owner.1)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"note":"wrong origin"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(rejected.status(), S::FORBIDDEN);
+        assert_eq!(
+            journal_request(&app, "GET", day_api, owner, Value::Null, S::OK).await["note"],
+            "Paper kite"
+        );
+        assert!(
+            journal_request(&app, "GET", day_api, member, Value::Null, S::OK).await["note"]
+                .is_null()
+        );
+        let mut examples = Vec::new();
+        for (browser, note, score, total, weight, tag) in [
+            (owner, "Paper kite", 8, 120, 60, "Sketch"),
+            (member, "Paper boat", 3, 20, 70, "sketch"),
+        ] {
+            let question = journal_request(
+                &app,
+                "POST",
+                "/api/v1/questions",
+                browser,
+                json!({"wording":"What did you make?"}),
+                S::OK,
+            )
+            .await["id"]
+                .as_i64()
+                .unwrap();
+            let habit = journal_request(
+                &app,
+                "POST",
+                "/api/v1/habits",
+                browser,
+                json!({"name":"Fold paper","start_day":day}),
+                S::OK,
+            )
+            .await["id"]
+                .as_i64()
+                .unwrap();
+            let event = journal_request(
+                &app,
+                "POST",
+                "/api/v1/events",
+                browser,
+                json!({"kind":"event","label":"Paper workshop","start_day":day}),
+                S::CREATED,
+            )
+            .await["id"]
+                .as_i64()
+                .unwrap();
+            let day_view = journal_request(
+                &app,
+                "PATCH",
+                day_api,
+                browser,
+                json!({
+                    "note":note,"happiness":score,"steps":total,"tags":[tag],
+                    "reflections":[{"id":question,"wording":"What did you make?","answer":note}],
+                }),
+                S::OK,
+            )
+            .await;
+            assert_eq!(day_view["tags"], json!([tag]));
+            assert_eq!(day_view["reflections"][0]["answer"], note);
+            journal_request(
+                &app,
+                "PUT",
+                &format!("{habit_options}/{habit}"),
+                browser,
+                json!({"outcome":"completed"}),
+                S::OK,
+            )
+            .await;
+            let weight_id = journal_request(&app, "PATCH", measures, browser,
+                json!({"action":"set","metric":"weight","value":weight,"unit":"kg","observed_at":"2030-01-02T10:00:00+00:00"}),
+                S::OK).await["weights"][0]["id"].as_i64().unwrap();
+            examples.push((
+                browser, note, score, total, weight, tag, question, habit, event, weight_id,
+            ));
+        }
+        for (index, &(browser, note, score, total, weight, tag, question, habit, event, _)) in
+            examples.iter().enumerate()
+        {
+            let (_, _, _, _, _, _, foreign_question, foreign_habit, foreign_event, foreign_weight) =
+                examples[1 - index];
+            let choices = journal_request(&app, "GET", writing, browser, Value::Null, S::OK).await;
+            assert_eq!(choices["tags"], json!([tag]));
+            assert!(
+                choices["questions"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|q| q["id"] != foreign_question)
+            );
+            let answer = journal_request(
+                &app,
+                "GET",
+                &format!("/api/v1/questions/{question}"),
+                browser,
+                Value::Null,
+                S::OK,
+            )
+            .await;
+            assert_eq!(answer[0]["answer"], note);
+            assert_eq!(
+                journal_request(
+                    &app,
+                    "GET",
+                    &format!("/api/v1/questions/{foreign_question}"),
+                    browser,
+                    Value::Null,
+                    S::OK
+                )
+                .await,
+                json!([]),
+            );
+            for (method, path, body, status) in [
+                (
+                    "PATCH",
+                    format!("/api/v1/questions/{foreign_question}"),
+                    json!({"archived":true}),
+                    S::UNPROCESSABLE_ENTITY,
+                ),
+                (
+                    "PATCH",
+                    day_api.to_owned(),
+                    json!({"note":"rolled back","reflections":[{"id":foreign_question,"wording":"What did you make?","answer":"wrong account"}]}),
+                    S::UNPROCESSABLE_ENTITY,
+                ),
+                (
+                    "PATCH",
+                    format!("/api/v1/habits/{foreign_habit}"),
+                    json!({"name":"Other account"}),
+                    S::NOT_FOUND,
+                ),
+                (
+                    "PUT",
+                    format!("{habit_options}/{foreign_habit}"),
+                    json!({"outcome":"completed"}),
+                    S::NOT_FOUND,
+                ),
+                (
+                    "GET",
+                    format!("/api/v1/comparisons/habits/{foreign_habit}?start={day}"),
+                    Value::Null,
+                    S::NOT_FOUND,
+                ),
+                (
+                    "PATCH",
+                    format!("/api/v1/events/{foreign_event}"),
+                    json!({"label":"Other account"}),
+                    S::NOT_FOUND,
+                ),
+                (
+                    "DELETE",
+                    format!("/api/v1/events/{foreign_event}"),
+                    Value::Null,
+                    S::NOT_FOUND,
+                ),
+                (
+                    "PATCH",
+                    measures.to_owned(),
+                    json!({"action":"clear","id":foreign_weight}),
+                    S::CONFLICT,
+                ),
+            ] {
+                journal_request(&app, method, &path, browser, body, status).await;
+            }
+            let comparison = journal_request(
+                &app,
+                "GET",
+                &format!("/api/v1/comparisons/habits/{habit}?start={day}"),
+                browser,
+                Value::Null,
+                S::OK,
+            )
+            .await;
+            assert_eq!(comparison["completed"]["mean"], f64::from(score));
+            for path in [habits, &habit_options, trends] {
+                let body = journal_request(&app, "GET", path, browser, Value::Null, S::OK).await;
+                assert_eq!(body["habits"].as_array().unwrap().len(), 1);
+                assert_eq!(body["habits"][0]["id"], habit);
+            }
+            let trend = journal_request(&app, "GET", trends, browser, Value::Null, S::OK).await;
+            assert_eq!(trend["days"][0]["steps"]["value"], total);
+            assert_eq!(trend["days"][0]["checked"], json!([habit]));
+            assert_eq!(trend["days"][0]["weights"][0]["value"], f64::from(weight));
+            let comparison = journal_request(&app, "GET", steps, browser, Value::Null, S::OK).await;
+            assert_eq!(comparison["days"][0]["steps"], total);
+            assert_eq!(comparison["days"][0]["happiness"], score);
+            let events = journal_request(&app, "GET", events, browser, Value::Null, S::OK).await;
+            assert_eq!(events["events"].as_array().unwrap().len(), 1);
+            assert_eq!(events["events"][0]["id"], event);
+            let again = journal_request(&app, "GET", day_api, browser, Value::Null, S::OK).await;
+            assert_eq!(again["note"], note);
+        }
+        let setup = "/api/v1/health-setup";
+        journal_request(&app, "GET", setup, ("", ""), Value::Null, S::UNAUTHORIZED).await;
+        let owner_token = journal_request(&app, "POST", setup, owner, Value::Null, S::OK).await;
+        let member_token = journal_request(&app, "POST", setup, member, Value::Null, S::OK).await;
+        let owner_token = owner_token["token"].as_str().unwrap();
+        let member_token = member_token["token"].as_str().unwrap();
+        assert_ne!(owner_token, member_token);
+        assert_eq!(sample_upload(&app, owner_token, 5).await, S::NOT_FOUND);
+        assert_eq!(sample_upload(&uploader, "", 5).await, S::UNAUTHORIZED);
+        assert_eq!(
+            sample_upload(&uploader, owner_token, 150).await,
+            S::NO_CONTENT
+        );
+        for _ in 0..2 {
+            assert_eq!(
+                sample_upload(&uploader, member_token, 25).await,
+                S::NO_CONTENT
+            );
+        }
+        assert_eq!(
+            journal_request(&app, "GET", measures, owner, Value::Null, S::OK).await["steps"]["value"],
+            150
+        );
+        assert_eq!(
+            journal_request(&app, "GET", measures, member, Value::Null, S::OK).await["steps"]["value"],
+            25
+        );
+        for browser in [owner, member] {
+            let result = journal_request(&app, "GET", setup, browser, Value::Null, S::OK).await;
+            assert!(result["connected"].as_bool().unwrap());
+            assert!(result["last_received_at"].is_i64());
+            assert!(result["qr"].is_array());
+            assert!(result.get("token").is_none());
+        }
+        journal_request(&uploader, "GET", day_api, owner, Value::Null, S::NOT_FOUND).await;
+        let next_token = journal_request(&app, "POST", setup, member, Value::Null, S::OK).await;
+        let next_token = next_token["token"].as_str().unwrap();
+        assert_eq!(
+            sample_upload(&uploader, member_token, 90).await,
+            S::UNAUTHORIZED
+        );
+        assert_eq!(
+            sample_upload(&uploader, next_token, 29).await,
+            S::NO_CONTENT
+        );
+        journal_request(&app, "DELETE", setup, owner, Value::Null, S::NO_CONTENT).await;
+        assert_eq!(
+            sample_upload(&uploader, owner_token, 90).await,
+            S::UNAUTHORIZED
+        );
+        operate(&directory, &instance, "member", Operation::Disable)
+            .await
+            .unwrap();
+        journal_request(
+            &app,
+            "PATCH",
+            day_api,
+            member,
+            json!({"note":"disabled"}),
+            S::UNAUTHORIZED,
+        )
+        .await;
+        assert_eq!(
+            sample_upload(&uploader, next_token, 30).await,
+            S::UNAUTHORIZED
+        );
+        journal_request(&app, "GET", day_api, owner, Value::Null, S::OK).await;
+    }
+
     async fn sign_in(app: &Router, name: &str, old: &str) -> (String, Value) {
         let response = login_request(app, ORIGIN, name, PASSWORD, old).await;
         assert_eq!(response.status(), StatusCode::OK);
@@ -726,7 +1175,7 @@ mod tests {
         let (owner, owner_session) = sign_in(&app, "OWNER", "").await;
         assert_eq!(owner_session["login"], "owner");
         let idle_before: i64 = sqlx::query_scalar("SELECT idle_until FROM temp.preview_sessions")
-            .fetch_one(&mut *state.connection.lock().await)
+            .fetch_one(&state.pool)
             .await
             .unwrap();
         let owner_view = session_request(&app, &owner).await;
@@ -736,7 +1185,7 @@ mod tests {
             owner_session
         );
         let idle_after: i64 = sqlx::query_scalar("SELECT idle_until FROM temp.preview_sessions")
-            .fetch_one(&mut *state.connection.lock().await)
+            .fetch_one(&state.pool)
             .await
             .unwrap();
         assert_eq!(idle_before, idle_after);
@@ -783,7 +1232,7 @@ mod tests {
         for column in ["idle_until", "expires_at"] {
             let (cookie, _) = sign_in(&app, "member", "").await;
             sqlx::query(&format!("UPDATE temp.preview_sessions SET {column} = 0"))
-                .execute(&mut *state.connection.lock().await)
+                .execute(&state.pool)
                 .await
                 .unwrap();
             assert_eq!(
