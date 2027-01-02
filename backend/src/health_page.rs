@@ -6,6 +6,7 @@ const PAGE: &str = r#"<!doctype html>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" type="image/svg+xml" sizes="any" href="/favicon.svg">
   <title>Apple Health setup · Hindsight</title>
   <script type="module" src="/health-setup.js"></script>
 </head>

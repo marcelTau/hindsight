@@ -12,11 +12,17 @@ use axum::{
 };
 use std::{borrow::Cow, path::Path};
 
+const LOGO: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <rect width="32" height="32" rx="9" fill="#165649"/>
+  <path d="M6 22h20M8 18a8 8 0 0 1 16 0M12 18a4 4 0 0 1 8 0" fill="none" stroke="#fff9dc" stroke-width="2"/>
+</svg>"##;
+
 const PAGE: &str = r##"<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" type="image/svg+xml" sizes="any" href="/favicon.svg">
   <title>Hindsight household sign-in</title>
   <link rel="stylesheet" href="/auth.css">
   <script type="module" src="/auth-preview.js"></script>
@@ -89,10 +95,7 @@ const PAGE: &str = r##"<!doctype html>
       <path d="M0 0H800V1000H0Z" filter="url(#grain)" opacity=".16"/>
     </svg>
     <strong>
-      <svg width="40" height="40" viewBox="0 0 32 32" aria-hidden="true">
-        <rect width="32" height="32" rx="9" fill="#165649"/>
-        <path d="M6 22h20M8 18a8 8 0 0 1 16 0M12 18a4 4 0 0 1 8 0" fill="none" stroke="#fff9dc" stroke-width="2"/>
-      </svg>
+      <img src="/favicon.svg" width="40" height="40" alt="">
       Hindsight
     </strong>
     <p>One day at a time.</p>
@@ -189,7 +192,7 @@ form button:hover, a:hover, #signout:hover { filter: brightness(.9); }
   header p { display: none; }
   header::after { content: ""; position: absolute; inset: 0; background: linear-gradient(145deg, #fff5dcaa, transparent 55%); }
   strong { z-index: 1; top: 1rem; left: 6%; font-size: 1.3rem; }
-  strong svg { width: 2rem; }
+  strong img { width: 2rem; height: 2rem; }
   main { width: min(88%, 25rem); margin: 2rem auto; }
 }
 "#;
@@ -530,6 +533,7 @@ async fn browser_headers(
             .uri()
             .authority()
             .is_none_or(|authority| authority.as_str() == host);
+    let logo = request.uri().path() == "/favicon.svg";
     let mut response = if valid {
         next.run(request).await
     } else {
@@ -538,12 +542,18 @@ async fn browser_headers(
             .body(Body::empty())
             .unwrap()
     };
+    // Firefox needs to retain the static icon for bookmarked pages.
+    let cache = if logo && response.status() == StatusCode::OK {
+        "private, max-age=86400"
+    } else {
+        "no-store"
+    };
     let headers = response.headers_mut();
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
     let policy = if state.journal {
         "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
     } else {
-        "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
+        "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; img-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
     };
     headers.insert(
         header::CONTENT_SECURITY_POLICY,
@@ -634,6 +644,10 @@ fn browser(app: Router, host: String, preview: Preview) -> Result<Router, &'stat
         "/auth.css",
         get(|| async { ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], STYLE) }),
     );
+    let app = app.route(
+        "/favicon.svg",
+        get(|| async { ([(header::CONTENT_TYPE, "image/svg+xml")], LOGO) }),
+    );
     let journal = preview.shows_journal();
     let app = if journal {
         crate::frontend_at(app, "/journal").map_err(|_| "Build frontend/dist before launch")?
@@ -669,6 +683,31 @@ mod tests {
         for form in ["signin", "invite", "reset", "change-password"] {
             assert!(accounts.contains(&format!("id=\"{form}\"")));
         }
+    }
+
+    #[tokio::test]
+    async fn signed_out_pages_offer_the_household_logo() {
+        let host = "127.0.0.1:4000";
+        let app = browser(Router::new(), host.to_owned(), Preview::SignIn).unwrap();
+        assert!(
+            PAGE.contains(r#"rel="icon" type="image/svg+xml" sizes="any" href="/favicon.svg""#)
+        );
+        let request = Request::builder()
+            .uri("/favicon.svg")
+            .header(header::HOST, host)
+            .body(Body::empty())
+            .unwrap();
+        let response = app.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CONTENT_TYPE], "image/svg+xml");
+        assert_eq!(
+            response.headers()[header::CACHE_CONTROL],
+            "private, max-age=86400"
+        );
+        let bytes = axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .unwrap();
+        assert_eq!(bytes, LOGO);
     }
 
     #[tokio::test]
