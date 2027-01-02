@@ -199,7 +199,7 @@ hindsight --household-account-preview /absolute/path/to/prepared-directory INSTA
   /absolute/path/to/chain.pem /absolute/path/to/key.pem
 ```
 
-Give the one-time code to the intended tester privately. The tester selects **Accept an invitation**, pastes the code and chooses a password, then signs in as `sample-member`. Invitations expire after 48 hours. Reissuing a code invalidates the previous one. Keep codes out of links, logs and shared terminal output.
+Give the login and one-time code to the intended tester privately. The tester opens the household home page while signed out, selects **Create account**, pastes the code and chooses a password, then signs in as `sample-member`. Invitations expire after 48 hours. Reissuing a code invalidates the previous one. Keep codes out of links, logs and shared terminal output.
 
 Run the operator commands from a separate terminal while the preview is open:
 

@@ -18,11 +18,14 @@ const PAGE: &str = r#"<!doctype html>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Hindsight household sign-in</title>
+  <link rel="stylesheet" href="/auth.css">
   <script type="module" src="/auth-preview.js"></script>
 </head>
 <body>
   <main>
-    <h1>Hindsight household sign-in</h1>
+    <h1>Hindsight</h1>
+    <p class="subtitle">Your private household journal</p>
+    <!-- account choices -->
     <p id="status" role="status">Checking sign-in…</p>
     <noscript><p>Enable JavaScript and reload to sign in.</p></noscript>
     <form id="signin" method="post" hidden>
@@ -38,20 +41,68 @@ const PAGE: &str = r#"<!doctype html>
 </html>
 "#;
 
+const CHOICES: &str = r#"
+    <nav aria-label="Account options" hidden>
+      <button type="button" aria-controls="signin">Sign in</button>
+      <button type="button" aria-controls="invite">Create account</button>
+      <button type="button" aria-controls="reset">Recover access</button>
+    </nav>
+"#;
+
+const STYLE: &str = r#"
+:root {
+  color-scheme: light dark;
+  font: 100%/1.5 system-ui, sans-serif;
+  --paper: #f7f7f1; --surface: white; --ink: #233832; --edge: #ccd5cf;
+  --accent: #165649; --contrast: white; --muted: #54645f;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #111b18; --surface: #192722; --ink: #edf2e8; --edge: #48625a;
+    --accent: #8bd8ba; --contrast: #102e24; --muted: #aec2b9;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; padding: 6vh 1rem; background: var(--paper); color: var(--ink); }
+main {
+  max-width: 29rem; margin: auto; padding: clamp(1rem, 5vw, 2rem);
+  background: var(--surface); border: 1px solid var(--edge); border-radius: 1rem;
+  overflow-wrap: anywhere;
+}
+h1 { margin: 0; letter-spacing: -.04em; color: var(--accent); }
+.subtitle { margin: 0 0 1.5rem; color: var(--muted); }
+h2 { font-size: 1.15rem; margin-top: 2rem; }
+p:empty { margin: 0; }
+input, button, a {
+  font: inherit; color: inherit; padding: .7rem; border-radius: .45rem;
+  background: var(--surface); border: 1px solid var(--edge);
+}
+input { width: 100%; margin-top: .3rem; }
+button, a { cursor: pointer; font-weight: 600; }
+button:disabled { opacity: .65; cursor: wait; }
+a { text-align: center; text-decoration: none; }
+a:not([hidden]) { display: block; }
+form button, #journal-link { width: 100%; background: var(--accent); color: var(--contrast); }
+nav:not([hidden]) { display: flex; flex-wrap: wrap; gap: .25rem; border-bottom: 1px solid var(--edge); }
+nav button { flex: auto; font-size: .9rem; padding: .75rem .25rem; border: none; color: var(--muted); }
+nav [aria-pressed=true] { color: var(--accent); box-shadow: inset 0 -3px; border-radius: 0; }
+button:hover, a:hover { text-decoration: underline; }
+:focus-visible { outline: 3px solid #bb6124; outline-offset: 2px; }
+"#;
+
 const ACCOUNT_FORMS: &str = r#"
-    <section aria-labelledby="account-heading">
-      <h2 id="account-heading">Account access</h2>
+    <section aria-label="Account access">
       <p id="account-status" role="status"></p>
       <form id="invite" method="post" hidden>
-        <h3>Accept an invitation</h3>
+        <p>Ask the household owner for your login and a one-time invitation code. The code expires after 48 hours.</p>
         <p><label for="invite-code">Paste invitation code</label>
         <input id="invite-code" name="code" type="password" autocomplete="off" required></p>
         <p><label for="invite-password">Choose a password (at least 15 characters)</label>
         <input id="invite-password" name="password" type="password" autocomplete="new-password" minlength="15" required></p>
-        <button type="submit">Accept invitation</button>
+        <button type="submit">Create account</button>
       </form>
       <form id="reset" method="post" hidden>
-        <h3>Recover access</h3>
+        <p>Ask the household owner for a recovery code. It expires after 30 minutes.</p>
         <p><label for="recovery-code">Paste recovery code</label>
         <input id="recovery-code" name="code" type="password" autocomplete="off" required></p>
         <p><label for="recovery-password">Choose a new password (at least 15 characters)</label>
@@ -59,7 +110,7 @@ const ACCOUNT_FORMS: &str = r#"
         <button type="submit">Reset password</button>
       </form>
       <form id="change-password" method="post" hidden>
-        <h3>Change your password</h3>
+        <h2>Change your password</h2>
         <p><label for="current-password">Current password</label>
         <input id="current-password" name="current_password" type="password" autocomplete="current-password" required></p>
         <p><label for="new-password">New password (at least 15 characters)</label>
@@ -72,8 +123,8 @@ const ACCOUNT_FORMS: &str = r#"
 fn page(preview: Preview) -> Cow<'static, str> {
     match preview {
         Preview::SignIn => Cow::Borrowed(PAGE),
-        Preview::Accounts => Cow::Owned(PAGE.replacen("  </main>", &format!("{ACCOUNT_FORMS}  </main>"), 1)),
-        Preview::Journal | Preview::Pilot => Cow::Owned(PAGE.replacen(
+        Preview::Accounts => Cow::Owned(PAGE.replace("<!-- account choices -->", CHOICES).replacen("  </main>", &format!("{ACCOUNT_FORMS}  </main>"), 1)),
+        Preview::Journal | Preview::Pilot => Cow::Owned(PAGE.replace("<!-- account choices -->", CHOICES).replacen(
             "  </main>",
             &format!("    <p><a id=\"journal-link\" href=\"/journal\" hidden>Open journal</a></p>\n    <p><a id=\"health-link\" href=\"/health-setup\" hidden>Apple Health setup</a></p>\n{ACCOUNT_FORMS}  </main>"),
             1,
@@ -99,19 +150,47 @@ function signalSessionChange() {
   } catch {}
 }
 
+const choices = document.querySelector("nav");
+const options = document.querySelectorAll("nav button");
+let selected = "signin";
+
+function selectForm(id) {
+  selected = id;
+  for (const option of options) {
+    const active = option.getAttribute("aria-controls") === id;
+    option.setAttribute("aria-pressed", String(active));
+    document.getElementById(option.getAttribute("aria-controls")).hidden = !active;
+  }
+}
+
+for (const option of options) {
+  option.addEventListener("click", () => {
+    if (busy || binding) return;
+    const id = option.getAttribute("aria-controls");
+    if (id !== selected) {
+      form.reset();
+      clearAccountFields();
+      status.textContent = "";
+      accountStatus.textContent = "";
+      selectForm(id);
+    }
+    document.querySelector("#" + id + " input").focus();
+  });
+}
+
 const accountStatus = document.querySelector("#account-status");
 const accountActions = [
   {
     form: document.querySelector("#invite"),
     path: "/auth/invite",
-    success: "Invitation accepted. Sign in with your login and new password.",
-    failure: "Could not accept the invitation. Check the code and password.",
+    success: "Account created. Sign in with the login from your household owner and your new password.",
+    failure: "Could not accept the invitation. Check the password or ask the owner for a fresh code.",
   },
   {
     form: document.querySelector("#reset"),
     path: "/auth/reset",
     success: "Password reset. Sign in with your new password.",
-    failure: "Could not reset the password. Check the code and password.",
+    failure: "Could not reset the password. Check the password or ask the owner for a fresh code.",
   },
   {
     form: document.querySelector("#change-password"),
@@ -132,6 +211,7 @@ let busy = false;
 
 function setBusy(value) {
   busy = value;
+  for (const option of options) option.disabled = value;
   signIn.disabled = value;
   signOut.disabled = value;
   for (const action of accountActions) action.form.querySelector("button").disabled = value;
@@ -139,6 +219,8 @@ function setBusy(value) {
 
 function show(session, message) {
   if (binding !== session?.binding && accountStatus) {
+    selected = "signin";
+    form.reset();
     clearAccountFields();
     accountStatus.textContent = "";
   }
@@ -149,6 +231,10 @@ function show(session, message) {
   if (healthLink) healthLink.hidden = !session?.health_setup;
   for (const action of accountActions) {
     action.form.hidden = Boolean(action.requiresSession) !== Boolean(session);
+  }
+  if (choices) {
+    choices.hidden = Boolean(session);
+    if (!session) selectForm(selected);
   }
   setBusy(false);
   status.textContent = session ? `Signed in as ${session.login}.` : message;
@@ -171,7 +257,7 @@ async function checkSession(accountMessage = "") {
     const response = await request("/auth/session");
     const session = response.ok ? await response.json() : undefined;
     if (current !== operation) return;
-    show(session, response.status === 401 ? "Ready to sign in." : "Could not check sign-in. Reload to try again.");
+    show(session, response.status === 401 ? "" : "Could not check sign-in. Reload to try again.");
     if (accountMessage) accountStatus.textContent = accountMessage;
   } catch {
     if (current === operation) show(undefined, "Could not check sign-in. Reload to try again.");
@@ -189,6 +275,8 @@ document.addEventListener("visibilitychange", () => {
 window.addEventListener("pagehide", () => {
   ++operation;
   binding = undefined;
+  selected = "signin";
+  if (choices) choices.hidden = true;
   setBusy(false);
   form.reset();
   clearAccountFields();
@@ -278,6 +366,7 @@ for (const action of accountActions) {
 
       if (response.status === 204) {
         signalSessionChange();
+        selected = "signin";
         show(undefined, action.success);
         login.focus();
         return;
@@ -338,7 +427,7 @@ async fn browser_headers(
     let policy = if state.journal {
         "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
     } else {
-        "default-src 'none'; script-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
+        "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
     };
     headers.insert(
         header::CONTENT_SECURITY_POLICY,
@@ -425,6 +514,10 @@ fn browser(app: Router, host: String, preview: Preview) -> Result<Router, &'stat
             )
         }),
     );
+    let app = app.route(
+        "/auth.css",
+        get(|| async { ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], STYLE) }),
+    );
     let journal = preview.shows_journal();
     let app = if journal {
         crate::frontend_at(app, "/journal").map_err(|_| "Build frontend/dist before launch")?
@@ -446,6 +539,14 @@ mod tests {
     #[test]
     fn account_forms_are_only_in_the_accounts_preview() {
         assert_eq!(page(Preview::SignIn), PAGE);
+        assert!(!PAGE.contains("<nav"));
+        for mode in [Preview::Accounts, Preview::Journal, Preview::Pilot] {
+            let accounts = page(mode);
+            for id in ["signin", "invite", "reset"] {
+                assert!(accounts.contains(&format!(r#"aria-controls="{id}""#)));
+                assert!(accounts.contains(&format!(r#"<form id="{id}" method="post" hidden>"#)));
+            }
+        }
         let accounts = page(Preview::Accounts);
         for form in ["signin", "invite", "reset", "change-password"] {
             assert!(accounts.contains(&format!("id=\"{form}\"")));
