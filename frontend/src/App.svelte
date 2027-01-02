@@ -358,7 +358,7 @@
         <h1 tabindex="-1" bind:this={title}>{label(entry.day, { weekday: 'long', month: 'long', day: 'numeric' })}</h1>
         <div class="daily">
           {#key entry.day}
-            <Habits day={entry.day} drafts={habitDrafts} {busy} begin={() => marking = busy = true} {finish}/>
+            <Habits {accountKey} day={entry.day} drafts={habitDrafts} {busy} begin={() => marking = busy = true} {finish}/>
           {/key}
           <form onsubmit={event => { event.preventDefault(); save() }} oninput={() => message = ''}>
             <fieldset disabled={busy}>

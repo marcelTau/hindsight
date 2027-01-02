@@ -3,7 +3,8 @@
 </script>
 
 <script lang="ts">
-  import { onMount, tick } from 'svelte'
+  import { habitOrder } from './habitOrder.ts'
+  import { onMount, tick, untrack } from 'svelte'
   import { useJournalRequest } from './live.ts'
 
   import { label, shift, type Definition } from './journal.ts'
@@ -13,8 +14,8 @@
   type Habit = Definition & { checked: string[] }
   type List = { habits: Habit[] }
 
-  let { day, drafts, busy, begin, finish }: {
-    day: string, drafts: Map<string, HabitDraft>, busy: boolean, begin: () => void, finish: () => void
+  let { accountKey, day, drafts, busy, begin, finish }: {
+    accountKey?: string, day: string, drafts: Map<string, HabitDraft>, busy: boolean, begin: () => void, finish: () => void
   } = $props()
 
   let habits = $state<Habit[]>()
@@ -28,12 +29,52 @@
   const short = (date: string) => label(date, { day: 'numeric', month: 'short' })
   const current = $derived(habits?.find(item => item.id === draft?.id))
 
+  const order = untrack(() => habitOrder(accountKey))
+  let drag = $state<{ pointer: number, from: number, to: number }>()
+  let controls = $state<number>()
+  let message = $state('')
+
+  function move(from: number, to: number) {
+    if (!habits || busy || draft || from === to || to < 0 || to >= habits.length) return
+    const [item] = habits.splice(from, 1)
+    habits.splice(to, 0, item)
+    message = item.name + ' moved to position ' + (to + 1) + ' of ' + habits.length + '.'
+    if (!order.save(habits)) message += ' Browser storage unavailable. Order is temporary.'
+  }
+
+  function point(event: PointerEvent) {
+    if (!drag || drag.pointer !== event.pointerId) return
+    const row = document.elementFromPoint(event.clientX, event.clientY)?.closest('tr')
+    drag.to = row?.parentElement === (event.currentTarget as HTMLElement).closest('tbody')
+      ? row.sectionRowIndex : drag.from
+  }
+
+  function drop(event: PointerEvent) {
+    if (drag?.pointer !== event.pointerId) return
+    point(event)
+    const { from, to } = drag
+    drag = undefined
+    if (from !== to) {
+      controls = undefined
+      move(from, to)
+    } else if (habits && event.currentTarget === document.elementFromPoint(event.clientX, event.clientY)) {
+      toggle(habits[from].id)
+    }
+  }
+
+  function toggle(id: number) {
+    controls = controls === id ? undefined : id
+  }
+
   async function load(monday: string) {
+    drag = undefined
+    controls = undefined
+    message = ''
     habits = undefined
     start = monday
     error = ''
     try {
-      habits = (await request<List>('habits?start=' + start)).habits
+      habits = order.apply((await request<List>('habits?start=' + start)).habits)
     } catch {
       error = 'Could not load habits.'
     }
@@ -46,6 +87,7 @@
 
   async function edit(item?: Habit) {
     error = ''
+    controls = undefined
     draft = { id: item?.id, name: item?.name ?? '', start_day: item?.start_day ?? day }
     drafts.set(day, draft)
     await tick()
@@ -189,15 +231,47 @@
           </tr>
         </thead>
         <tbody>
-          {#each habits as item (item.id)}
-            <tr>
+          {#each habits as item, index (item.id)}
+            <tr class={{ before: drag?.to === index && drag.from > index,
+              after: drag?.to === index && drag.from < index }}>
               <th scope="row">
                 <div class="line">
-                  <span>{item.name}</span>
+                  {#if habits.length > 1 && !draft}
+                    <button class="grip" disabled={busy} aria-label={'Move ' + item.name}
+                      title="Drag to reorder, use arrow keys or click for controls"
+                      aria-expanded={controls === item.id}
+                      onpointerdown={event => {
+                        if (event.button !== 0 || !event.isPrimary || drag) return
+                        event.currentTarget.setPointerCapture(event.pointerId)
+                        drag = { pointer: event.pointerId, from: index, to: index }
+                      }}
+                      onpointermove={point}
+                      onpointerup={drop}
+                      onlostpointercapture={event => {
+                        if (drag?.pointer === event.pointerId) drag = undefined
+                      }}
+                      onclick={event => {
+                        if (!event.detail) toggle(item.id)
+                      }}
+                      onkeydown={event => {
+                        if (event.key === 'Escape') drag = controls = undefined
+                        if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+                          event.preventDefault()
+                          move(index, index + (event.key === 'ArrowUp' ? -1 : 1))
+                        }
+                      }}>⠿</button>
+                  {/if}
+                  <span class="name">{item.name}</span>
                   {#if here && !draft}
                     <button class="link" disabled={busy} onclick={() => edit(item)}>Edit</button>
                   {/if}
                 </div>
+                {#if controls === item.id && !draft}
+                  <div class="actions">
+                    <button disabled={busy || index === 0} onclick={() => move(index, index - 1)}>↑ Up</button>
+                    <button disabled={busy || index === habits.length - 1} onclick={() => move(index, index + 1)}>↓ Down</button>
+                  </div>
+                {/if}
                 {#if item.end_day}<small>Last day · {item.end_day}</small>{/if}
               </th>
               {#each dates as date}
@@ -223,12 +297,22 @@
   {:else if !error}
     <p>Loading habits…</p>
   {/if}
+  <small role="status">{message}</small>
   {#if error}
     <p role="alert">{error} {#if !habits}<button onclick={() => load(start)}>Retry</button>{/if}</p>
   {/if}
 </section>
 
 <style>
+  .grip {
+    touch-action: none; user-select: none; cursor: grab; padding: 0;
+    flex: 0 0 32px; min-height: 40px; border: 0; background: transparent; font-size: 1.35rem;
+  }
+  .grip:active { cursor: grabbing; }
+  .grip:hover, .grip[aria-expanded=true] { background: var(--hover); }
+  .name { flex: 1; }
+  .before > * { box-shadow: inset 0 3px var(--green); }
+  .after > * { box-shadow: inset 0 -3px var(--green); }
   fieldset { border-top: var(--rule); padding-top: 10px; margin-top: 12px; }
   form { margin-bottom: 12px; }
   .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }

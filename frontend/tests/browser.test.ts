@@ -885,3 +885,35 @@ test('daily habit marks share date selection with measurements and stay categori
   await coverage.getByText('1 / 4 active days checked · 1 inactive', { exact: true }).waitFor()
   assert.match(await coverage.getByRole('row').nth(1).getByRole('cell').first().innerText(), /^25% checked/)
 })
+
+test('Track reorders checked habits by handle, keyboard and buttons', async context => {
+  const home = await mkdtemp(join(tmpdir(), 'hindsight-'))
+  const server = await start(home)
+  context.after(async () => {
+    await server.stop()
+    await rm(home, { recursive: true, force: true })
+  })
+  const browser = await chromium.launch({ channel: 'chrome' })
+  context.after(() => browser.close())
+  const page = await browser.newPage({ viewport: { width: 360, height: 800 } })
+  const day = '2026-03-11'
+  for (const name of ['Alpha', 'Bravo', 'Charlie']) {
+    assert.ok((await page.request.post(server.url + '/api/v1/habits', { data: { name, start_day: day } })).ok())
+  }
+  await page.goto(server.url + '/#track/' + day)
+  const alpha = page.getByRole('button', { name: 'Move Alpha' })
+  const box = page.getByRole('checkbox', { name: 'Alpha, ' + day })
+  await box.check()
+  const grips = page.getByRole('button', { name: /^Move / })
+  await page.locator('.grip:enabled').first().waitFor()
+  await alpha.dragTo(page.getByRole('button', { name: 'Move Charlie' }))
+  assert.equal(await grips.last().getAttribute('aria-label'), 'Move Alpha')
+  await page.reload()
+  assert.equal(await grips.last().getAttribute('aria-label'), 'Move Alpha')
+  assert.ok(await box.isChecked())
+  await alpha.press('ArrowUp')
+  assert.equal(await grips.nth(1).getAttribute('aria-label'), 'Move Alpha')
+  await alpha.click()
+  await page.getByRole('button', { name: '↑ Up' }).click()
+  assert.equal(await grips.first().getAttribute('aria-label'), 'Move Alpha')
+})
