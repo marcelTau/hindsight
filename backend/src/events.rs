@@ -1,16 +1,20 @@
 use axum::{
     Json, Router,
-    extract::{Path, State, rejection::JsonRejection},
+    extract::{Path, rejection::JsonRejection},
     http::{StatusCode, Uri},
     routing::{get, patch},
 };
 use serde::Serialize;
 use serde_json::{Map, Value, json};
-use sqlx::{Row, SqlitePool, sqlite::SqliteRow};
+use sqlx::{Row, sqlite::SqliteRow};
 
-use crate::{Error, Reply, date, invalid, requested_range};
+use crate::{
+    Error, Reply, date, invalid,
+    journal_access::{Journal, JournalContext, Scope},
+    requested_range,
+};
 
-pub(super) fn routes() -> Router<SqlitePool> {
+pub(super) fn routes() -> Router<Journal> {
     Router::new()
         .route("/api/v1/events", get(list).post(create))
         .route("/api/v1/events/{id}", patch(update).delete(remove))
@@ -96,30 +100,39 @@ fn not_found() -> Error {
     Error(StatusCode::NOT_FOUND, "id".into(), "not_found")
 }
 
-async fn list(State(pool): State<SqlitePool>, uri: Uri) -> Reply {
+async fn list(context: JournalContext, uri: Uri) -> Reply {
     let (start, end) = requested_range(&uri)?;
     let start = start.to_string();
     let end = end.to_string();
-    let events = sqlx::query(
-        "SELECT id, kind, label, start_day, end_day FROM events
-         WHERE start_day <= ?2 AND (
-            end_day >= ?1 OR (end_day IS NULL AND (kind = 'period' OR start_day >= ?1))
-         ) ORDER BY start_day, id",
-    )
-    .bind(&start)
-    .bind(&end)
-    .fetch_all(&pool)
-    .await?
-    .into_iter()
-    .map(Event::from_row)
-    .collect::<Result<Vec<_>, _>>()?;
+    let (mut tx, scope) = context.read().await?;
+    let query = match scope {
+        Scope::Legacy => sqlx::query(
+            "SELECT id, kind, label, start_day, end_day FROM events
+             WHERE start_day <= ?2 AND (
+                end_day >= ?1 OR (end_day IS NULL AND (kind = 'period' OR start_day >= ?1))
+             ) ORDER BY start_day, id",
+        ),
+        Scope::Household(account_id) => sqlx::query(
+            "SELECT id, kind, label, start_day, end_day FROM events
+             WHERE account_id = ?1 AND start_day <= ?3 AND (
+                end_day >= ?2 OR (end_day IS NULL AND (kind = 'period' OR start_day >= ?2))
+             ) ORDER BY start_day, id",
+        )
+        .bind(account_id),
+    };
+    let events = query
+        .bind(&start)
+        .bind(&end)
+        .fetch_all(&mut *tx)
+        .await?
+        .into_iter()
+        .map(Event::from_row)
+        .collect::<Result<Vec<_>, _>>()?;
+    tx.commit().await?;
     Ok(Json(json!({"start": start, "end": end, "events": events})))
 }
 
-async fn create(
-    State(pool): State<SqlitePool>,
-    body: Body,
-) -> Result<(StatusCode, Json<Event>), Error> {
+async fn create(context: JournalContext, body: Body) -> Result<(StatusCode, Json<Event>), Error> {
     let fields = fields(body, &["kind", "label", "start_day", "end_day"])?;
     let kind = fields
         .get("kind")
@@ -136,21 +149,32 @@ async fn create(
     let end = fields.get("end_day").map(end_day).transpose()?.flatten();
     check_bounds(kind, start, end)?;
 
-    let row = sqlx::query(
-        "INSERT INTO events(kind, label, start_day, end_day) VALUES(?, ?, ?, ?)
-         RETURNING id, kind, label, start_day, end_day",
-    )
-    .bind(kind)
-    .bind(label)
-    .bind(start)
-    .bind(end)
-    .fetch_one(&pool)
-    .await?;
-    Ok((StatusCode::CREATED, Json(Event::from_row(row)?)))
+    let (mut tx, scope) = context.write().await?;
+    let query = match scope {
+        Scope::Legacy => sqlx::query(
+            "INSERT INTO events(kind, label, start_day, end_day) VALUES(?, ?, ?, ?)
+             RETURNING id, kind, label, start_day, end_day",
+        ),
+        Scope::Household(account_id) => sqlx::query(
+            "INSERT INTO events(account_id, kind, label, start_day, end_day) VALUES(?, ?, ?, ?, ?)
+             RETURNING id, kind, label, start_day, end_day",
+        )
+        .bind(account_id),
+    };
+    let row = query
+        .bind(kind)
+        .bind(label)
+        .bind(start)
+        .bind(end)
+        .fetch_one(&mut *tx)
+        .await?;
+    let event = Event::from_row(row)?;
+    tx.commit().await?;
+    Ok((StatusCode::CREATED, Json(event)))
 }
 
 async fn update(
-    State(pool): State<SqlitePool>,
+    context: JournalContext,
     Path(id): Path<String>,
     body: Body,
 ) -> Result<Json<Event>, Error> {
@@ -163,41 +187,58 @@ async fn update(
         .transpose()?;
     let end = fields.get("end_day").map(end_day).transpose()?;
 
-    let mut tx = pool.begin().await?;
-    let (kind, old_start, old_end): (String, String, Option<String>) =
-        sqlx::query_as("SELECT kind, start_day, end_day FROM events WHERE id = ?")
-            .bind(id)
-            .fetch_optional(&mut *tx)
-            .await?
-            .ok_or_else(not_found)?;
+    let (mut tx, scope) = context.write().await?;
+    let query = match scope {
+        Scope::Legacy => sqlx::query_as("SELECT kind, start_day, end_day FROM events WHERE id = ?"),
+        Scope::Household(account_id) => sqlx::query_as(
+            "SELECT kind, start_day, end_day FROM events WHERE account_id = ? AND id = ?",
+        )
+        .bind(account_id),
+    };
+    let (kind, old_start, old_end): (String, String, Option<String>) = query
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(not_found)?;
     let start = start.unwrap_or(&old_start);
     let end = end.unwrap_or(old_end.as_deref());
     check_bounds(&kind, start, end)?;
-    let row = sqlx::query(
-        "UPDATE events SET label = coalesce(?, label), start_day = ?, end_day = ? WHERE id = ?
-         RETURNING id, kind, label, start_day, end_day",
-    )
-    .bind(label)
-    .bind(start)
-    .bind(end)
-    .bind(id)
-    .fetch_one(&mut *tx)
-    .await?;
+    let query = match scope {
+        Scope::Legacy => sqlx::query(
+            "UPDATE events SET label = coalesce(?, label), start_day = ?, end_day = ?
+             WHERE id = ? RETURNING id, kind, label, start_day, end_day",
+        ),
+        Scope::Household(account_id) => sqlx::query(
+            "UPDATE events SET label = coalesce(?2, label), start_day = ?3, end_day = ?4
+             WHERE account_id = ?1 AND id = ?5 RETURNING id, kind, label, start_day, end_day",
+        )
+        .bind(account_id),
+    };
+    let row = query
+        .bind(label)
+        .bind(start)
+        .bind(end)
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
     let event = Event::from_row(row)?;
     tx.commit().await?;
     Ok(Json(event))
 }
 
-async fn remove(
-    State(pool): State<SqlitePool>,
-    Path(id): Path<String>,
-) -> Result<StatusCode, Error> {
-    let removed = sqlx::query("DELETE FROM events WHERE id = ?")
-        .bind(event_id(&id)?)
-        .execute(&pool)
-        .await?;
+async fn remove(context: JournalContext, Path(id): Path<String>) -> Result<StatusCode, Error> {
+    let id = event_id(&id)?;
+    let (mut tx, scope) = context.write().await?;
+    let query = match scope {
+        Scope::Legacy => sqlx::query("DELETE FROM events WHERE id = ?"),
+        Scope::Household(account_id) => {
+            sqlx::query("DELETE FROM events WHERE account_id = ? AND id = ?").bind(account_id)
+        }
+    };
+    let removed = query.bind(id).execute(&mut *tx).await?;
     if removed.rows_affected() == 0 {
         return Err(not_found());
     }
+    tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }

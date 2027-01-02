@@ -8,15 +8,23 @@ use axum::{
     routing::post,
 };
 use chrono::DateTime;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 use std::{path::Path, sync::Arc};
 use subtle::ConstantTimeEq;
 
 const INVALID: Status = Status::UNPROCESSABLE_ENTITY;
 const LIMIT: usize = 256 * 1024;
+const PROFILE_LIMIT: usize = 16 * 1024;
 
-#[derive(Deserialize)]
+#[path = "import_devices.rs"]
+mod devices;
+pub use devices::{
+    adopt_device, household_router, initialize_devices, provision_device, revoke_device,
+};
+pub(crate) use devices::{disconnect_phone, phone_status, provision_phone};
+
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Source {
     name: String,
@@ -40,16 +48,25 @@ impl Source {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Profile {
-    token: String,
+    #[serde(default, deserialize_with = "profile_token", skip_serializing)]
+    token: Option<String>,
     steps: Option<Source>,
     energy: Option<Source>,
     protein: Option<Source>,
     caffeine: Option<Source>,
     daily_weight: Option<Source>,
     weight: Option<Source>,
+}
+
+fn profile_token<'de, D: serde::Deserializer<'de>>(value: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(value).map(Some)
+}
+
+fn valid_token(token: &str) -> bool {
+    token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 impl Profile {
@@ -61,9 +78,7 @@ impl Profile {
             &self.caffeine,
             &self.daily_weight,
         ];
-        self.token.len() == 64
-            && self.token.bytes().all(|b| b.is_ascii_hexdigit())
-            && daily.iter().any(|s| s.is_some()) != self.weight.is_some()
+        daily.iter().any(|s| s.is_some()) != self.weight.is_some()
             && self
                 .weight
                 .as_ref()
@@ -85,15 +100,23 @@ pub fn router(pool: SqlitePool, file: &Path) -> Option<Router> {
         return None;
     }
     let metadata = fs::symlink_metadata(file).ok()?;
-    if !metadata.is_file() || metadata.permissions().mode() & 0o077 != 0 || metadata.len() > 16384 {
+    if !metadata.is_file()
+        || metadata.permissions().mode() & 0o077 != 0
+        || metadata.len() > PROFILE_LIMIT as u64
+    {
         return None;
     }
     let profiles: Vec<Profile> = serde_json::from_slice(&fs::read(file).ok()?).ok()?;
-    if !(1..=2).contains(&profiles.len()) || !profiles.iter().all(Profile::valid) {
+    if !(1..=2).contains(&profiles.len())
+        || !profiles
+            .iter()
+            .all(|profile| profile.valid() && profile.token.as_deref().is_some_and(valid_token))
+    {
         return None;
     }
     if let [a, b] = profiles.as_slice()
-        && (a.token.eq_ignore_ascii_case(&b.token) || a.weight.is_some() == b.weight.is_some())
+        && (matches!((&a.token, &b.token), (Some(a), Some(b)) if a.eq_ignore_ascii_case(b))
+            || a.weight.is_some() == b.weight.is_some())
     {
         return None;
     }
@@ -234,25 +257,52 @@ fn kcal_from_kj(kj: f64) -> Result<f64, Status> {
     Ok(rounded / 1000.0)
 }
 
-async fn store(pool: &SqlitePool, profile: &Profile, export: Export) -> Result<Status, Status> {
-    let mut times = Vec::new();
-    let mut rows = Vec::new();
+struct Reading<'a> {
+    metric: &'a str,
+    unit: &'a str,
+    source: &'a str,
+    value: f64,
+    time: String,
+}
+
+impl Reading<'_> {
+    fn sample(&self) -> Sample<'_> {
+        Sample {
+            metric: self.metric,
+            unit: self.unit,
+            source: self.source,
+            value: self.value,
+            observed_at: &self.time,
+        }
+    }
+}
+
+fn readings<'a>(
+    profile: &'a Profile,
+    export: &'a Export,
+    log_skipped: bool,
+) -> Result<Vec<Reading<'a>>, Status> {
+    let mut readings = Vec::new();
     let mut seen = std::collections::HashSet::new();
     let mut disabled = false;
     for incoming in &export.data.metrics {
         let name = canonical_name(incoming.name());
         let Some(source) = profile.source(name) else {
-            eprintln!(
-                "Health import skipped unsupported metric: {}",
-                log_label(name)
-            );
+            if log_skipped {
+                eprintln!(
+                    "Health import skipped unsupported metric: {}",
+                    log_label(name)
+                );
+            }
             continue;
         };
         let Some(source) = source else {
-            eprintln!(
-                "Health import skipped metric disabled for profile: {}",
-                incoming.name()
-            );
+            if log_skipped {
+                eprintln!(
+                    "Health import skipped metric disabled for profile: {}",
+                    incoming.name()
+                );
+            }
             disabled = true;
             continue;
         };
@@ -284,49 +334,62 @@ async fn store(pool: &SqlitePool, profile: &Profile, export: Export) -> Result<S
                 None if source.allow_missing => (),
                 _ => return Err(INVALID),
             }
-            times.push(timestamp(&p.date)?);
+            let time = timestamp(&p.date)?;
             let value = match (metric, group.units.as_str()) {
                 ("energy", "kJ") => kcal_from_kj(p.qty)?,
                 ("caffeine", "g") => p.qty * 1000.0,
                 ("caffeine", "µg" | "mcg") | ("protein", "mg") => p.qty / 1000.0,
                 _ => p.qty,
             };
-            rows.push((metric, unit, source.alias.as_str(), value));
+            readings.push(Reading {
+                metric,
+                unit,
+                source: &source.alias,
+                value,
+                time,
+            });
         }
     }
     // Keep a wrong-profile upload visible to the sender.
     if disabled && seen.is_empty() {
         return Err(INVALID);
     }
-    let samples: Vec<_> = rows
-        .into_iter()
-        .zip(&times)
-        .map(|((metric, unit, source, value), time)| Sample {
-            metric,
-            unit,
-            source,
-            value,
-            observed_at: time,
-        })
-        .collect();
-    import(pool, &samples).await.map_err(|err| match err {
+    Ok(readings)
+}
+
+fn storage_status(err: ImportError) -> Status {
+    match err {
         ImportError::Invalid => INVALID,
         ImportError::Storage => Status::SERVICE_UNAVAILABLE,
-    })?;
+    }
+}
+
+async fn store(pool: &SqlitePool, profile: &Profile, export: Export) -> Result<Status, Status> {
+    let readings = readings(profile, &export, true)?;
+    let samples: Vec<_> = readings.iter().map(Reading::sample).collect();
+    import(pool, &samples).await.map_err(storage_status)?;
     Ok(Status::NO_CONTENT)
 }
 
-fn authenticate<'a>(headers: &HeaderMap, profiles: &'a [Profile]) -> Result<&'a Profile, Status> {
+fn bearer(headers: &HeaderMap) -> Result<&str, Status> {
     let mut values = headers.get_all(header::AUTHORIZATION).iter();
-    let value = values
+    values
         .next()
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
         .filter(|_| values.next().is_none())
-        .ok_or(Status::UNAUTHORIZED)?;
+        .ok_or(Status::UNAUTHORIZED)
+}
+
+fn authenticate<'a>(headers: &HeaderMap, profiles: &'a [Profile]) -> Result<&'a Profile, Status> {
+    let token = bearer(headers)?;
     profiles
         .iter()
-        .find(|p| bool::from(p.token.as_bytes().ct_eq(value.as_bytes())))
+        .find(|p| {
+            p.token
+                .as_ref()
+                .is_some_and(|configured| bool::from(configured.as_bytes().ct_eq(token.as_bytes())))
+        })
         .ok_or(Status::UNAUTHORIZED)
 }
 
@@ -345,8 +408,23 @@ async fn receive_upload(
     req: Request,
     diagnostics: Option<&Path>,
 ) -> Result<Status, Status> {
+    let profile = authenticate(req.headers(), profiles)?;
+    let bytes = body(req).await?;
+    let result = match decode(&bytes, profile) {
+        Ok(export) => store(pool, profile, export).await,
+        Err(status) => Err(status),
+    };
+    if let Some(dir) = diagnostics {
+        let status = result.unwrap_or_else(|s| s);
+        if snapshot(dir, &bytes, status).is_err() {
+            eprintln!("Could not save private upload diagnostic");
+        }
+    }
+    result
+}
+
+async fn body(req: Request) -> Result<axum::body::Bytes, Status> {
     let headers = req.headers();
-    let profile = authenticate(headers, profiles)?;
     if req.uri().query().is_some() {
         return Err(Status::BAD_REQUEST);
     }
@@ -366,23 +444,12 @@ async fn receive_upload(
     {
         return Err(Status::UNSUPPORTED_MEDIA_TYPE);
     }
-    let bytes = to_bytes(req.into_body(), LIMIT).await.map_err(|_| {
+    to_bytes(req.into_body(), LIMIT).await.map_err(|_| {
         eprintln!(
             "Health import rejected while reading body (256 KiB limit). Check daily grouping."
         );
         Status::PAYLOAD_TOO_LARGE
-    })?;
-    let result = match decode(&bytes, profile) {
-        Ok(export) => store(pool, profile, export).await,
-        Err(status) => Err(status),
-    };
-    if let Some(dir) = diagnostics {
-        let status = result.unwrap_or_else(|s| s);
-        if snapshot(dir, &bytes, status).is_err() {
-            eprintln!("Could not save private upload diagnostic");
-        }
-    }
-    result
+    })
 }
 
 // Only the latest completed request. Use a private tmpfs separate from journal

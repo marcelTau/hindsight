@@ -1,7 +1,9 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { request } from './live.ts'
+  import { useJournalRequest } from './live.ts'
   import { withTag, type Day, type Writing } from './journal.ts'
+
+  const request = useJournalRequest()
 
   type Question = { id: number, wording: string, archived: boolean }
   type Choices = { tags: string[], questions: Question[] }

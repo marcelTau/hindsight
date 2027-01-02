@@ -16,6 +16,8 @@ The last valid edit or upload wins for each daily measurement. This includes dec
 
 **Manage questions** lets you create, edit or permanently archive questions separately from saving the entry. **Browse answers** includes archived questions. Each response keeps the wording you picked, even if you correct the answer later. Select a date to open the day.
 
+Drag the handle beside a habit in Track to move its row. You can also tap the handle for Up and Down buttons or focus it and use the arrow keys. Your journal remembers one order across weeks and devices. Weekly and Trends use that order too. New habits appear at the end. Moving a row leaves its dates and marks untouched.
+
 **Habits** start on the selected date by default. Choose an earlier **Start date** when creating a habit or use **Edit** and **Save habit** to extend it back. The start can only move earlier. Unticked active days count as No. Tick or untick a box in the weekly table to save it immediately. Use the week arrows to backfill earlier dates while keeping the current journal entry open. Select a column heading to open that date. A dash means the habit was inactive. Use **Edit** to rename a habit across all dates or archive it after the selected day. Existing marks remain editable.
 
 **Weekly** in Analytics shows the selected week. Choose Steps or a habit under **Compare by** and press **Apply**. For a habit, compare average happiness on Yes and No days. A tick counts as Yes. An empty box or an older skip counts as No. Days without a score are excluded. Dates outside the active period appear separately. Archived habits stay available. Select a weekday to edit its entry. After saving, use **Analytics** or browser Back to see updated averages for the same comparison. Bookmark either page to reopen a date or a week and comparison. The URL omits entry contents.
@@ -154,7 +156,75 @@ After a restart, repeat the checks. To rotate credentials or renew certificates,
 SQLite stores the journal at `~/.local/share/hindsight/journal.sqlite`. Keep your home directory, settings, backups and exports outside the checkout. The file contains private text and readings.
 
 * **Online backup** for a native schema 7 journal with the current binary uses `hindsight --snapshot /absolute/path/to/new-directory`. Choose a fresh directory under an existing private parent outside the checkout. The command reads committed data, checks SQLite integrity and foreign keys, and exits without starting a server. Only keep the result on success. The database is unencrypted. Preserve a separate protected copy away from this disk.
+* **Rehearse household preparation** with `hindsight --prepare-owner-journal /absolute/path/to/snapshot/journal.sqlite /absolute/path/to/new-directory sample-owner`. Use a verified standalone schema 7 snapshot and a fresh destination outside the checkout. The command reads the snapshot, migrates a separate copy, and checks legacy row parity and ownership before writing the instance marker. It exits without starting a server. The staged owner starts pending. Keep the original snapshot and the prepared directory private. If preparation fails, keep the original snapshot and choose a new destination for the next attempt.
+
 * **Back up** after stopping the server. If SQLite sidecar files such as `journal.sqlite-journal` or `journal.sqlite-wal` remain, preserve the entire directory and resolve recovery before copying the database alone. Otherwise copy `journal.sqlite` to a new file in private storage with permissions 0600.
 * **Restore** with the server stopped. Move the current journal directory aside, recreate it with permissions 0700 and copy the backup into it as `journal.sqlite` with permissions 0600. Restart, reopen a known date and check the weekly review before discarding the previous copy.
+
+### Enroll the staged household owner
+
+Use `hindsight --enroll-owner-journal` with the prepared directory and the instance ID printed during preparation. Keep that ID independently of the directory so you can confirm you’re enrolling the intended copy. The command accepts two matching password lines over standard input, saves an Argon2id verifier and refuses to replace credentials once enrolled. Use at least 15 characters.
+
+From a Bash terminal, set the directory and replace the instance ID placeholder. The prompts below hide both password entries.
+
+```bash
+(
+  set +x +a
+  unset owner_password owner_confirmation
+  IFS= read -r -s -p 'New owner password: ' owner_password || exit
+  printf '\n' >&2
+  IFS= read -r -s -p 'Confirm owner password: ' owner_confirmation || exit
+  printf '\n' >&2
+  printf '%s\n%s\n' "$owner_password" "$owner_confirmation" |
+    hindsight --enroll-owner-journal /absolute/path/to/prepared-directory INSTANCE_ID
+)
+```
+
+### Preview household sign-in on loopback
+
+Use a prepared, enrolled rehearsal directory with fictional entries and its independently recorded instance ID. Provide a browser-trusted server certificate with an IP subject alternative name for `127.0.0.1`, its PEM chain and the matching PEM private key with permissions 0600. Keep these files outside the checkout. This example assumes your browser already trusts the issuing CA.
+
+```sh
+hindsight --household-signin-preview /absolute/path/to/prepared-directory INSTANCE_ID \
+  /absolute/path/to/chain.pem /absolute/path/to/key.pem
+```
+
+Run one preview at a time in a dedicated browser profile. HTTPS cookies for `127.0.0.1` are shared across ports. Open the printed HTTPS address on the same computer. Verify the connection is trusted before entering the rehearsal credentials. Sign in, reload to check the session and use **Sign out**. The preview runs on a fresh loopback port and serves the sign-in screen and session endpoints only. Stop it with Ctrl+C.
+
+### Rehearse member enrollment and recovery
+
+Start with a separate fictional rehearsal directory and enroll its staged owner first. Issuing the first invitation upgrades that prepared database for account management. The account preview changes account credentials in this directory and keeps sessions in memory.
+
+```sh
+hindsight --issue-household-invite /absolute/path/to/prepared-directory INSTANCE_ID sample-member
+hindsight --household-account-preview /absolute/path/to/prepared-directory INSTANCE_ID \
+  /absolute/path/to/chain.pem /absolute/path/to/key.pem
+```
+
+Give the login and one-time code to the intended tester privately. The tester opens the household home page while signed out, selects **Create account**, pastes the code and chooses a password, then signs in as `sample-member`. Invitations expire after 48 hours. Reissuing a code invalidates the previous one. Keep codes out of links, logs and shared terminal output.
+
+Run the operator commands from a separate terminal while the preview is open:
+
+```sh
+hindsight --issue-household-reset /absolute/path/to/prepared-directory INSTANCE_ID sample-member
+hindsight --disable-household-member /absolute/path/to/prepared-directory INSTANCE_ID sample-member
+```
+
+Exercise reset before disable. Reset codes expire after 30 minutes. The tester signs out, then uses **Recover access** to enter the new code and password. Redeeming a reset code or changing a password ends that account's existing sessions. Disabling the member also invalidates their codes and preserves their data. The preview has no journal or Apple Health routes.
+
+### Try the household pilot
+
+From the Hindsight checkout, run `bash scripts/household-pilot.sh`. The command builds the locked project, creates a fictional journal, and prints the journal URL, owner password, and a one-use member invitation. Keep the terminal open. On Linux with Firefox and `certutil` installed, it opens a temporary Firefox profile with the pilot certificate already trusted. The pilot removes its temporary journal and certificates when it stops.
+
+1. Sign in as `sample-owner` and open the journal. Track should show a paper-kite note for today.
+2. Sign out. Choose **Accept an invitation**, paste the member code and set a password. Sign in as `sample-member`. Today should be blank. Save a different note on the same date.
+3. Switch back to the owner and confirm the owner still sees the paper-kite note. Try this with two tabs and use Back after signing out.
+4. Open **Apple Health setup**. The QR opens the same setup page on an iPhone, where you sign in to the account receiving the readings. Create the connection and review its settings in Health Auto Export. The app also provides a manual setup option. For a phone rehearsal, use a test source you are comfortable sending to the disposable journal. [Health Auto Export setup guide](https://help.healthyapps.dev/en/health-auto-export/automations/rest-api/) · [Automation link guide](https://help.healthyapps.dev/en/health-auto-export/automations/deep-link/)
+
+The default pilot stays on the host laptop. To test from a second laptop or iPhone, stop that run and start with `bash scripts/household-pilot.sh --lan HOST_IPV4 LAPTOP_IPV4,IPHONE_IPV4`. Use addresses on the trusted home network and keep port forwarding off. The browser and upload listeners use separate ports and accept connections only from the listed peers and the server's own address. Verify the pilot CA fingerprint against the terminal before trusting the public certificate on a test device. Use an isolated browser profile where supported. On iPhone, remove the temporary trust after the rehearsal. Keep the host on the same address during the test. [Apple certificate trust instructions](https://support.apple.com/en-us/102390)
+
+The pilot runs alongside the existing single-user installation. It uses its own directory, certificate and listeners. The prepared directory and instance ID printed in the terminal can be used with the invitation, reset and disable commands above.
+
+Use `hindsight --snapshot-household PREPARED_DIRECTORY INSTANCE_ID NEW_DIRECTORY` to verify recovery into a new private directory outside the checkout. To rehearse a restore, start another isolated pilot pointing to that directory with the same independently recorded instance ID and fresh ports. The snapshot preserves both journals and their sign-in passwords. Issue new invitations and reconnect phones, since the copy removes outstanding setup and reset codes and upload credentials. Both directories remain available so you can return to the original rehearsal.
 
 Use invented data in tests, screenshots and bug reports. See [Contributing](CONTRIBUTING.md) for the branch and review workflow.

@@ -1,3 +1,4 @@
+use crate::journal_access::Scope;
 use chrono::DateTime;
 use sqlx::{SqliteConnection, SqlitePool};
 
@@ -64,9 +65,20 @@ impl From<sqlx::Error> for ImportError {
 /// metric selection and conversion of wire timestamps to RFC3339 with ±HH:MM.
 pub async fn import(pool: &SqlitePool, samples: &[Sample<'_>]) -> Result<(), ImportError> {
     let mut tx = pool.begin().await?;
+    import_scoped(&mut tx, Scope::Legacy, samples).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Apply readings within the authenticated import caller's transaction.
+pub(super) async fn import_scoped(
+    db: &mut SqliteConnection,
+    scope: Scope,
+    samples: &[Sample<'_>],
+) -> Result<(), ImportError> {
     let mut totals = std::collections::HashSet::new();
     let received: String = sqlx::query_scalar("SELECT strftime('%Y-%m-%dT%H:%M:%SZ','now')")
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut *db)
         .await?;
     for &Sample {
         metric,
@@ -99,17 +111,27 @@ pub async fn import(pool: &SqlitePool, samples: &[Sample<'_>]) -> Result<(), Imp
         } else {
             "unixepoch(observed_at) = unixepoch(?)"
         };
-        let repeated = sqlx::query(&format!(
+        let account_filter = match scope {
+            Scope::Legacy => "",
+            Scope::Household(_) => " AND account_id = ?",
+        };
+        let update_repeat = format!(
             "UPDATE measurements SET received_at = ?
-             WHERE state='current' AND metric = ? AND source = ? AND unit = ? AND amount = ? AND {key}"
-        ))
-        .bind(&received)
-        .bind(metric)
-        .bind(source)
-        .bind(unit)
-        .bind(amount)
-        .bind(if daily { day } else { observed_at })
-        .execute(&mut *tx)
+             WHERE state='current' AND metric = ? AND source = ? AND unit = ? AND amount = ?
+             AND {key}{account_filter}"
+        );
+        let query = sqlx::query(&update_repeat)
+            .bind(&received)
+            .bind(metric)
+            .bind(source)
+            .bind(unit)
+            .bind(amount)
+            .bind(if daily { day } else { observed_at });
+        let repeated = match scope {
+            Scope::Legacy => query,
+            Scope::Household(account) => query.bind(account),
+        }
+        .execute(&mut *db)
         .await?
         .rows_affected();
         if repeated > 0 {
@@ -118,15 +140,22 @@ pub async fn import(pool: &SqlitePool, samples: &[Sample<'_>]) -> Result<(), Imp
         // A daily average covers the entire day. Individual samples instead
         // replace only the same instant and any superseded daily summary.
         if daily {
-            retire_day(&mut tx, day, metric).await?;
+            retire_day(db, scope, day, metric).await?;
         } else {
-            retire_weight_slot(&mut tx, day, Some(observed_at)).await?;
+            retire_weight_slot(db, scope, day, Some(observed_at)).await?;
         }
-        sqlx::query(
-            "INSERT INTO measurements
-            (day,metric,amount,unit,source,observed_at,received_at,state)
-            VALUES(?,?,?,?,?,?,?,'current')",
-        )
+        match scope {
+            Scope::Legacy => sqlx::query(
+                "INSERT INTO measurements(day,metric,amount,unit,source,observed_at,received_at,state)
+                 VALUES(?,?,?,?,?,?,?,'current')",
+            ),
+            Scope::Household(account) => sqlx::query(
+                "INSERT INTO measurements
+                 (account_id,day,metric,amount,unit,source,observed_at,received_at,state)
+                 VALUES(?,?,?,?,?,?,?,?,'current')",
+            )
+            .bind(account),
+        }
         .bind(day)
         .bind(metric)
         .bind(amount)
@@ -134,24 +163,33 @@ pub async fn import(pool: &SqlitePool, samples: &[Sample<'_>]) -> Result<(), Imp
         .bind(source)
         .bind((!average).then_some(observed_at))
         .bind(&received)
-        .execute(&mut *tx)
+        .execute(&mut *db)
         .await?;
     }
-    tx.commit().await?;
     Ok(())
 }
 
 pub(super) async fn retire_weight_slot(
     db: &mut SqliteConnection,
+    scope: Scope,
     day: &str,
     time: Option<&str>,
 ) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        "UPDATE measurements SET state='retired'
-        WHERE metric='weight' AND state='current' AND
-         ((day=? AND observed_at IS NULL AND source!='manual')
-          OR unixepoch(observed_at)=unixepoch(?))",
-    )
+    match scope {
+        Scope::Legacy => sqlx::query(
+            "UPDATE measurements SET state='retired'
+             WHERE metric='weight' AND state='current' AND
+             ((day=? AND observed_at IS NULL AND source!='manual')
+              OR unixepoch(observed_at)=unixepoch(?))",
+        ),
+        Scope::Household(account) => sqlx::query(
+            "UPDATE measurements SET state='retired'
+             WHERE account_id=? AND metric='weight' AND state='current' AND
+             ((day=? AND observed_at IS NULL AND source!='manual')
+              OR unixepoch(observed_at)=unixepoch(?))",
+        )
+        .bind(account),
+    }
     .bind(day)
     .bind(time)
     .execute(db)
@@ -169,11 +207,23 @@ pub(super) fn total_unit(metric: &str) -> Option<&'static str> {
     }
 }
 
-async fn retire_day(db: &mut SqliteConnection, day: &str, metric: &str) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        "UPDATE measurements SET state = 'retired'
-        WHERE day = ? AND metric = ? AND state = 'current'",
-    )
+async fn retire_day(
+    db: &mut SqliteConnection,
+    scope: Scope,
+    day: &str,
+    metric: &str,
+) -> Result<(), sqlx::Error> {
+    match scope {
+        Scope::Legacy => sqlx::query(
+            "UPDATE measurements SET state='retired'
+             WHERE day=? AND metric=? AND state='current'",
+        ),
+        Scope::Household(account) => sqlx::query(
+            "UPDATE measurements SET state='retired'
+             WHERE account_id=? AND day=? AND metric=? AND state='current'",
+        )
+        .bind(account),
+    }
     .bind(day)
     .bind(metric)
     .execute(db)
@@ -181,16 +231,24 @@ async fn retire_day(db: &mut SqliteConnection, day: &str, metric: &str) -> Resul
     Ok(())
 }
 
-pub(super) async fn manual_total(
+pub(super) async fn manual_total_scoped(
     db: &mut SqliteConnection,
+    scope: Scope,
     day: &str,
     metric: &str,
     amount: Option<i64>,
 ) -> Result<(), sqlx::Error> {
-    let unchanged: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM measurements
-         WHERE day=? AND metric=? AND state='current' AND source='manual' AND amount IS ?)",
-    )
+    let unchanged: bool = match scope {
+        Scope::Legacy => sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM measurements
+             WHERE day=? AND metric=? AND state='current' AND source='manual' AND amount IS ?)",
+        ),
+        Scope::Household(account) => sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM measurements WHERE account_id=?
+             AND day=? AND metric=? AND state='current' AND source='manual' AND amount IS ?)",
+        )
+        .bind(account),
+    }
     .bind(day)
     .bind(metric)
     .bind(amount)
@@ -199,11 +257,18 @@ pub(super) async fn manual_total(
     if unchanged {
         return Ok(());
     }
-    retire_day(db, day, metric).await?;
-    sqlx::query(
-        "INSERT INTO measurements(day,metric,amount,unit,source,state)
-        VALUES(?,?,?,?,'manual','current')",
-    )
+    retire_day(db, scope, day, metric).await?;
+    match scope {
+        Scope::Legacy => sqlx::query(
+            "INSERT INTO measurements(day,metric,amount,unit,source,state)
+             VALUES(?,?,?,?,'manual','current')",
+        ),
+        Scope::Household(account) => sqlx::query(
+            "INSERT INTO measurements(account_id,day,metric,amount,unit,source,state)
+             VALUES(?,?,?,?,?,'manual','current')",
+        )
+        .bind(account),
+    }
     .bind(day)
     .bind(metric)
     .bind(amount)

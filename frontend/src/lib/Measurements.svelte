@@ -1,8 +1,10 @@
 <script lang="ts">
   import { untrack } from 'svelte'
   import type { Day } from './journal.ts'
-  import { request } from './live.ts'
+  import { useJournalRequest } from './live.ts'
   import { formatMetric, type Nutrition } from './trends.ts'
+
+  const request = useJournalRequest()
 
   type Metric = 'steps' | 'weight' | Nutrition
   type Reading = {

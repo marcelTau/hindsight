@@ -1,36 +1,51 @@
 use crate::{
     Error, Reply, date, invalid,
-    measurements::{amount, local_day, manual_total, total_unit},
+    journal_access::{Journal, JournalContext, Scope},
+    measurements::{amount, local_day, manual_total_scoped, retire_weight_slot, total_unit},
 };
 use axum::{
     Json, Router,
-    extract::{Path, State, rejection::JsonRejection},
+    extract::{Path, rejection::JsonRejection},
     http::StatusCode,
     routing::get,
 };
 use serde_json::{Value, json};
-use sqlx::{Row, SqliteConnection, SqlitePool};
+use sqlx::{Row, SqliteConnection};
 
-pub(super) fn routes() -> Router<SqlitePool> {
+pub(super) fn routes() -> Router<Journal> {
     Router::new().route("/api/v1/days/{day}/measurements", get(read).patch(edit))
 }
 
-async fn view(db: &mut SqliteConnection, day: &str) -> Reply {
+async fn view(db: &mut SqliteConnection, scope: Scope, day: &str) -> Reply {
     let mut result = json!({"day":day,"steps":null,"energy":null,"protein":null,"caffeine":null,"weights":[],"last_import":{}});
-    for row in sqlx::query(
-        "SELECT metric, max(received_at) AS latest FROM measurements
-        WHERE day = ? AND received_at IS NOT NULL GROUP BY metric",
-    )
+    let imports = match scope {
+        Scope::Legacy => sqlx::query(
+            "SELECT metric, max(received_at) AS latest FROM measurements
+             WHERE day=? AND received_at IS NOT NULL GROUP BY metric",
+        ),
+        Scope::Household(account) => sqlx::query(
+            "SELECT metric, max(received_at) AS latest FROM measurements
+             WHERE account_id=? AND day=? AND received_at IS NOT NULL GROUP BY metric",
+        )
+        .bind(account),
+    }
     .bind(day)
     .fetch_all(&mut *db)
-    .await?
-    {
+    .await?;
+    for row in imports {
         result["last_import"][row.get::<&str, _>("metric")] = json!(row.get::<String, _>("latest"));
     }
-    let rows = sqlx::query(
-        "SELECT * FROM measurements WHERE day = ?
-        AND state = 'current' AND amount IS NOT NULL ORDER BY unixepoch(observed_at), id",
-    )
+    let rows = match scope {
+        Scope::Legacy => sqlx::query(
+            "SELECT * FROM measurements WHERE day=? AND state='current' AND amount IS NOT NULL
+             ORDER BY unixepoch(observed_at), id",
+        ),
+        Scope::Household(account) => sqlx::query(
+            "SELECT * FROM measurements WHERE account_id=? AND day=? AND state='current'
+             AND amount IS NOT NULL ORDER BY unixepoch(observed_at), id",
+        )
+        .bind(account),
+    }
     .bind(day)
     .fetch_all(db)
     .await?;
@@ -57,10 +72,12 @@ async fn view(db: &mut SqliteConnection, day: &str) -> Reply {
     Ok(Json(result))
 }
 
-async fn read(State(pool): State<SqlitePool>, Path(day): Path<String>) -> Reply {
+async fn read(context: JournalContext, Path(day): Path<String>) -> Reply {
     date(&day, "day")?;
-    let mut conn = pool.acquire().await?;
-    view(&mut conn, &day).await
+    let (mut tx, scope) = context.read().await?;
+    let result = view(&mut tx, scope, &day).await?;
+    tx.commit().await?;
+    Ok(result)
 }
 
 fn conflict() -> Error {
@@ -74,11 +91,23 @@ fn id(value: &Value) -> Result<i64, Error> {
         .ok_or_else(|| invalid("id"))
 }
 
-async fn retire_weight(db: &mut SqliteConnection, day: &str, id: i64) -> Result<(), Error> {
-    let changed = sqlx::query(
-        "UPDATE measurements SET state='retired'
-        WHERE day=? AND id=? AND metric='weight' AND state='current'",
-    )
+async fn retire_weight(
+    db: &mut SqliteConnection,
+    scope: Scope,
+    day: &str,
+    id: i64,
+) -> Result<(), Error> {
+    let changed = match scope {
+        Scope::Legacy => sqlx::query(
+            "UPDATE measurements SET state='retired'
+             WHERE day=? AND id=? AND metric='weight' AND state='current'",
+        ),
+        Scope::Household(account) => sqlx::query(
+            "UPDATE measurements SET state='retired'
+             WHERE account_id=? AND day=? AND id=? AND metric='weight' AND state='current'",
+        )
+        .bind(account),
+    }
     .bind(day)
     .bind(id)
     .execute(db)
@@ -89,7 +118,12 @@ async fn retire_weight(db: &mut SqliteConnection, day: &str, id: i64) -> Result<
     Ok(())
 }
 
-async fn set(db: &mut SqliteConnection, day: &str, body: &Value) -> Result<(), Error> {
+async fn set(
+    db: &mut SqliteConnection,
+    scope: Scope,
+    day: &str,
+    body: &Value,
+) -> Result<(), Error> {
     let metric = body["metric"].as_str().ok_or_else(|| invalid("metric"))?;
     let number = || body["value"].as_f64().ok_or_else(|| invalid("value"));
     if metric == "weight" {
@@ -104,10 +138,17 @@ async fn set(db: &mut SqliteConnection, day: &str, body: &Value) -> Result<(), E
             let target = id(target)?;
             // Editing a summary as a manual weigh-in would count an average
             // alongside the readings it represents. Clear it or add a reading.
-            let summary: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM measurements WHERE id=? AND day=?
-                 AND metric='weight' AND source!='manual' AND observed_at IS NULL)",
-            )
+            let summary: bool = match scope {
+                Scope::Legacy => sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM measurements WHERE id=? AND day=?
+                     AND metric='weight' AND source!='manual' AND observed_at IS NULL)",
+                ),
+                Scope::Household(account) => sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM measurements WHERE account_id=? AND id=? AND day=?
+                     AND metric='weight' AND source!='manual' AND observed_at IS NULL)",
+                )
+                .bind(account),
+            }
             .bind(target)
             .bind(day)
             .fetch_one(&mut *db)
@@ -115,13 +156,20 @@ async fn set(db: &mut SqliteConnection, day: &str, body: &Value) -> Result<(), E
             if summary {
                 return Err(conflict());
             }
-            retire_weight(db, day, target).await?;
+            retire_weight(db, scope, day, target).await?;
         }
-        super::measurements::retire_weight_slot(db, day, time).await?;
-        sqlx::query(
-            "INSERT INTO measurements(day,metric,amount,unit,source,observed_at,state)
-            VALUES(?,'weight',?,?,'manual',?,'current')",
-        )
+        retire_weight_slot(db, scope, day, time).await?;
+        match scope {
+            Scope::Legacy => sqlx::query(
+                "INSERT INTO measurements(day,metric,amount,unit,source,observed_at,state)
+                 VALUES(?,'weight',?,?,'manual',?,'current')",
+            ),
+            Scope::Household(account) => sqlx::query(
+                "INSERT INTO measurements(account_id,day,metric,amount,unit,source,observed_at,state)
+                 VALUES(?,?,'weight',?,?,'manual',?,'current')",
+            )
+            .bind(account),
+        }
         .bind(day)
         .bind(amount)
         .bind(unit)
@@ -135,13 +183,13 @@ async fn set(db: &mut SqliteConnection, day: &str, body: &Value) -> Result<(), E
         } else {
             Some(amount(metric, unit, number()?).ok_or_else(|| invalid("value"))?)
         };
-        manual_total(db, day, metric, amount).await?;
+        manual_total_scoped(db, scope, day, metric, amount).await?;
     }
     Ok(())
 }
 
 async fn edit(
-    State(pool): State<SqlitePool>,
+    context: JournalContext,
     Path(day): Path<String>,
     body: Result<Json<Value>, JsonRejection>,
 ) -> Reply {
@@ -162,13 +210,13 @@ async fn edit(
         return Err(invalid("body"));
     }
 
-    let mut tx = pool.begin().await?;
+    let (mut tx, scope) = context.write().await?;
     match action {
-        "set" => set(&mut tx, &day, &body).await?,
-        "clear" => retire_weight(&mut tx, &day, id(&body["id"])?).await?,
+        "set" => set(&mut tx, scope, &day, &body).await?,
+        "clear" => retire_weight(&mut tx, scope, &day, id(&body["id"])?).await?,
         _ => unreachable!(),
     }
-    let result = view(&mut tx, &day).await?;
+    let result = view(&mut tx, scope, &day).await?;
     tx.commit().await?;
     Ok(result)
 }

@@ -1,3 +1,10 @@
+mod account_lifecycle;
+mod auth_preview;
+mod health_page;
+mod household_auth;
+mod household_backup;
+mod owner_adoption;
+mod owner_enrollment;
 mod upload_tls;
 
 use axum::{
@@ -39,7 +46,7 @@ fn database_path() -> std::io::Result<PathBuf> {
 
 // Read the Vite entry point and its JS and CSS once. Requests never supply
 // filesystem paths, and no other files under the checkout are routed.
-fn frontend(mut app: Router) -> std::io::Result<Router> {
+fn frontend_at(mut app: Router, path: &'static str) -> std::io::Result<Router> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .unwrap()
@@ -75,7 +82,7 @@ fn frontend(mut app: Router) -> std::io::Result<Router> {
             get(move || async move { ([(header::CONTENT_TYPE, mime)], body) }),
         );
     }
-    Ok(app.route("/", get(move || async move { axum::response::Html(html) })))
+    Ok(app.route(path, get(move || async move { axum::response::Html(html) })))
 }
 
 fn listeners() -> Result<((&'static str, u16), bool), &'static str> {
@@ -152,14 +159,196 @@ async fn snapshot(directory: &std::path::Path) -> Result<(), Box<dyn std::error:
     Ok(())
 }
 
+async fn manage_device(flag: &str, args: &[std::ffi::OsString]) -> Result<(), &'static str> {
+    use hindsight::imports::{adopt_device, provision_device, revoke_device};
+    use std::{
+        io::{IsTerminal, Read},
+        path::Path,
+    };
+    use zeroize::Zeroizing;
+
+    let [_, directory, instance, login, device, rest @ ..] = args else {
+        return Err(
+            "Provide PREPARED_DIRECTORY INSTANCE_ID LOGIN DEVICE and a PROFILE for issuance",
+        );
+    };
+    let profile = match (flag, rest) {
+        ("--revoke-household-device", []) => None,
+        ("--issue-household-device" | "--adopt-household-device", [path]) => Some(Path::new(path)),
+        _ => return Err("Provide a private PROFILE file for issuance or adoption only"),
+    };
+    let login = owner_adoption::canonical_login(login.to_str().ok_or("Invalid login")?)
+        .ok_or("Invalid login")?;
+    let device = device.to_str().ok_or("Invalid device")?;
+    let pool = household_auth::operator_pool(
+        Path::new(directory),
+        instance.to_str().ok_or("Invalid instance ID")?,
+    )
+    .await?;
+    match profile {
+        None => revoke_device(&pool, &login, device).await,
+        Some(profile) if flag == "--issue-household-device" => {
+            let token = Zeroizing::new(
+                household_auth::random_token().map_err(|_| "Cannot create device token")?,
+            );
+            provision_device(&pool, &login, device, profile, &token).await?;
+            println!("{}", token.as_str());
+            Ok(())
+        }
+        Some(profile) => {
+            let stdin = std::io::stdin();
+            if stdin.is_terminal() {
+                return Err("Supply the existing owner's token via protected standard input");
+            }
+            let mut input = Zeroizing::new(String::new());
+            stdin
+                .lock()
+                .take(66)
+                .read_to_string(&mut input)
+                .map_err(|_| "Cannot read token")?;
+            let token = input.strip_suffix('\n').unwrap_or(&input);
+            adopt_device(&pool, &login, device, profile, token).await
+        }
+    }
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), &'static str> {
-    if let [flag, destination] = env::args_os().skip(1).collect::<Vec<_>>().as_slice()
+    let args = env::args_os().skip(1).collect::<Vec<_>>();
+    if let [flag, destination] = args.as_slice()
         && flag == "--snapshot"
     {
         return snapshot(std::path::Path::new(destination))
             .await
             .map_err(|_| "Cannot create verified snapshot");
+    }
+    if args
+        .first()
+        .is_some_and(|flag| flag == "--prepare-owner-journal")
+    {
+        let [_, source, destination, owner] = args.as_slice() else {
+            return Err(
+                "Usage: hindsight --prepare-owner-journal SNAPSHOT NEW_DIRECTORY OWNER_LOGIN",
+            );
+        };
+        let instance = owner_adoption::prepare(
+            std::path::Path::new(source),
+            std::path::Path::new(destination),
+            owner.to_str().ok_or("Invalid owner login")?,
+        )
+        .await?;
+        println!("Prepared household journal. Instance ID: {instance}");
+        return Ok(());
+    }
+    if args
+        .first()
+        .is_some_and(|flag| flag == "--enroll-owner-journal")
+    {
+        let [_, directory, instance] = args.as_slice() else {
+            return Err("Usage: hindsight --enroll-owner-journal PREPARED_DIRECTORY INSTANCE_ID");
+        };
+        owner_enrollment::enroll(
+            std::path::Path::new(directory),
+            instance.to_str().ok_or("Invalid instance ID")?,
+        )
+        .await?;
+        println!("Owner password enrolled.");
+        return Ok(());
+    }
+    let flag = args.first().and_then(|flag| flag.to_str());
+    if flag == Some("--snapshot-household") {
+        let [_, directory, instance, destination] = args.as_slice() else {
+            return Err(
+                "Provide PREPARED_DIRECTORY INSTANCE_ID NEW_DIRECTORY to snapshot household",
+            );
+        };
+        household_backup::snapshot(
+            std::path::Path::new(directory),
+            instance.to_str().ok_or("Invalid instance ID")?,
+            std::path::Path::new(destination),
+        )
+        .await?;
+        println!("Verified household snapshot created.");
+        return Ok(());
+    }
+    if let Some(
+        flag @ ("--issue-household-device"
+        | "--revoke-household-device"
+        | "--adopt-household-device"),
+    ) = flag
+    {
+        return manage_device(flag, &args).await;
+    }
+    if flag == Some("--household-pilot") {
+        let [
+            _,
+            directory,
+            instance,
+            cert,
+            key,
+            browser,
+            upload_port,
+            peers,
+        ] = args.as_slice()
+        else {
+            return Err(
+                "Provide PREPARED_DIRECTORY INSTANCE_ID CERT_PEM KEY_PEM BROWSER_IPV4:PORT UPLOAD_PORT PEER_IPV4S",
+            );
+        };
+        return auth_preview::serve_pilot(
+            std::path::Path::new(directory),
+            instance.to_str().ok_or("Invalid instance ID")?,
+            (std::path::Path::new(cert), std::path::Path::new(key)),
+            (
+                browser.to_str().ok_or("Invalid browser address")?,
+                upload_port.to_str().ok_or("Invalid upload port")?,
+                peers.to_str().ok_or("Invalid IPv4 peers")?,
+            ),
+        )
+        .await;
+    }
+    let operation = match flag {
+        Some("--issue-household-invite") => Some(account_lifecycle::Operation::Invite),
+        Some("--issue-household-reset") => Some(account_lifecycle::Operation::Reset),
+        Some("--disable-household-member") => Some(account_lifecycle::Operation::Disable),
+        _ => None,
+    };
+    if let Some(operation) = operation {
+        let [_, directory, instance, login] = args.as_slice() else {
+            return Err("Provide PREPARED_DIRECTORY INSTANCE_ID LOGIN to the account command");
+        };
+        let code = account_lifecycle::operate(
+            std::path::Path::new(directory),
+            instance.to_str().ok_or("Invalid instance ID")?,
+            login.to_str().ok_or("Invalid login")?,
+            operation,
+        )
+        .await?;
+        if let Some(code) = code {
+            println!("{code}");
+        } else {
+            println!("Household member disabled.");
+        }
+        return Ok(());
+    }
+    let preview = match flag {
+        Some("--household-signin-preview") => Some(household_auth::Preview::SignIn),
+        Some("--household-account-preview") => Some(household_auth::Preview::Accounts),
+        Some("--household-journal-preview") => Some(household_auth::Preview::Journal),
+        _ => None,
+    };
+    if let Some(preview) = preview {
+        let [_, directory, instance, cert, key] = args.as_slice() else {
+            return Err("Provide PREPARED_DIRECTORY INSTANCE_ID CERT_PEM KEY_PEM to the preview");
+        };
+        return auth_preview::serve(
+            std::path::Path::new(directory),
+            instance.to_str().ok_or("Invalid instance ID")?,
+            std::path::Path::new(cert),
+            std::path::Path::new(key),
+            preview,
+        )
+        .await;
     }
     let (bind, https) = listeners()?;
     let path = database_path().map_err(|_| "Cannot prepare local storage")?;
@@ -186,7 +375,8 @@ async fn main() -> Result<(), &'static str> {
             Some((listener, router))
         }
     };
-    let app = frontend(hindsight::router(pool)).map_err(|_| "Build frontend/dist before launch")?;
+    let app = frontend_at(hindsight::router(pool), "/")
+        .map_err(|_| "Build frontend/dist before launch")?;
     let listener = tokio::net::TcpListener::bind(bind)
         .await
         .map_err(|_| "Cannot bind listener")?;

@@ -1,7 +1,7 @@
 <script lang="ts">
-  import { chartColors } from './appearance.svelte.ts'
+  import { useAppearance } from './appearance.svelte.ts'
   import type { Definition } from './journal.ts'
-  import { request } from './live.ts'
+  import { useJournalRequest } from './live.ts'
   import { trackLink } from './navigation.ts'
   import TrendChart from './TrendChart.svelte'
   import {
@@ -11,6 +11,9 @@
     type Bucket, type Coverage, type Metric, type Snapshot, type TrendDay, type TrendRoute,
   } from './trends.ts'
 
+  const request = useJournalRequest()
+
+  const { chartColors } = useAppearance()
   const palette = $derived(chartColors())
   let { view, today, heading = $bindable() }: {
     view: TrendRoute, today: string, heading?: HTMLHeadingElement,
