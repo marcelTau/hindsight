@@ -1,6 +1,16 @@
 # Hindsight
 
-Hindsight is a single-user journal for Linux. Record a note, a happiness score from 1 to 10 or a daily step total. The weekly review compares average scores above and below a step threshold. A total equal to the threshold goes into the higher group. A recorded zero counts. Days missing a score or a step total appear under **Excluded**.
+Hindsight is a self-hosted journal for Linux. Track habits, write daily reflections and compare your days over time.
+
+| How you want to use Hindsight | Where to start |
+| --- | --- |
+| Keep one journal on a trusted computer | [Docker Compose](#start-with-docker-compose) or [native setup](#start-natively). Both start without sign-in by default. |
+| Share a home server with separate private journals | [Try the household pilot](#try-the-household-pilot) or [run a persistent household](#run-a-persistent-household). |
+| Join someone else's household | [Create your account](#join-an-existing-household) with an invitation code. |
+
+## Using the journal
+
+Record a note, a happiness score from 1 to 10 or a daily step total. The weekly review compares average scores above and below a step threshold. A total equal to the threshold goes into the higher group. A recorded zero counts. Days missing a score or a step total appear under **Excluded**.
 
 The **Appearance** selector in the header follows your system by default. Choose Light or Dark to override it. The preference stays in this browser when local storage is available.
 
@@ -38,7 +48,7 @@ Open [http://127.0.0.1:3000](http://127.0.0.1:3000). The first build downloads p
 
 **Compose starts with its own empty journal.** The default project stores SQLite in the `hindsight_journal-data` volume. Container replacement and ordinary `down` preserve it. **Do not use `down -v` or prune this volume** if you want to keep the entries. Native data stays separate. Changing the Compose project name selects a different volume.
 
-Only the container uses `--container` to accept connections on its bridge interface. Keep the published port on loopback. The app has no authentication. Local programs, Docker administrators and other containers on the same network may reach it. Avoid host networking, shared networks and public exposure. A remote server needs a separate access plan.
+Only the container uses `--container` to accept connections on its bridge interface. Keep the published port on loopback. This standalone configuration has no authentication. Local programs, Docker administrators and other containers on the same network may reach it. Avoid host networking, shared networks and public exposure. A remote server needs a separate access plan.
 
 ### Back up and restore Compose data
 
@@ -133,6 +143,8 @@ Successful imports return 204 with no body. An export containing only unknown me
 
 ## Optional HTTPS uploads with Compose
 
+This section covers standalone uploads. For an invited account, use [Apple Health setup in household mode](#connect-apple-health).
+
 This opt-in configuration is for a trusted private network on Linux. Only the import service publishes an additional port. The journal stays at `127.0.0.1:3000` and uses the same Compose volume. Never run the container-only flags directly on the host. Phone compatibility, network isolation and certificate trust need verification on your devices before live use.
 
 1. Back up the journal. Reserve stable private IPv4 addresses for the laptop and phone on the trusted network. Keep the guest network isolated and router port forwarding off. Restrict access to the phone in the network firewall. [Docker port publishing](https://docs.docker.com/engine/network/port-publishing/) can affect firewall behavior. The listener also checks the actual TCP peer and requires a separate bearer credential. A proxy or network that rewrites the phone address may prevent access. Do not allow the gateway as a workaround.
@@ -153,19 +165,82 @@ After a restart, repeat the checks. To rotate credentials or renew certificates,
 
 ## Local storage and backups
 
-SQLite stores the journal at `~/.local/share/hindsight/journal.sqlite`. Keep your home directory, settings, backups and exports outside the checkout. The file contains private text and readings.
+For a shared server, see [Back up a household](#back-up-a-household). In native standalone mode, SQLite stores the journal at `~/.local/share/hindsight/journal.sqlite`. Keep your home directory, settings, backups and exports outside the checkout. The file contains private text and readings.
 
 * **Online backup** for a native schema 7 journal with the current binary uses `hindsight --snapshot /absolute/path/to/new-directory`. Choose a fresh directory under an existing private parent outside the checkout. The command reads committed data, checks SQLite integrity and foreign keys, and exits without starting a server. Only keep the result on success. The database is unencrypted. Preserve a separate protected copy away from this disk.
-* **Rehearse household preparation** with `hindsight --prepare-owner-journal /absolute/path/to/snapshot/journal.sqlite /absolute/path/to/new-directory sample-owner`. Use a verified standalone schema 7 snapshot and a fresh destination outside the checkout. The command reads the snapshot, migrates a separate copy, and checks legacy row parity and ownership before writing the instance marker. It exits without starting a server. The staged owner starts pending. Keep the original snapshot and the prepared directory private. If preparation fails, keep the original snapshot and choose a new destination for the next attempt.
-
 * **Back up** after stopping the server. If SQLite sidecar files such as `journal.sqlite-journal` or `journal.sqlite-wal` remain, preserve the entire directory and resolve recovery before copying the database alone. Otherwise copy `journal.sqlite` to a new file in private storage with permissions 0600.
 * **Restore** with the server stopped. Move the current journal directory aside, recreate it with permissions 0700 and copy the backup into it as `journal.sqlite` with permissions 0600. Restart, reopen a known date and check the weekly review before discarding the previous copy.
 
-### Enroll the staged household owner
+## Household mode
 
-Use `hindsight --enroll-owner-journal` with the prepared directory and the instance ID printed during preparation. Keep that ID independently of the directory so you can confirm you’re enrolling the intended copy. The command accepts two matching password lines over standard input, saves an Argon2id verifier and refuses to replace credentials once enrolled. Use at least 15 characters.
+One Linux host can serve separate journals to people on a trusted home network. Each person signs in with a Hindsight username and password. Entries, habits, habit order, measurements and analytics belong to that account. The owner uses the same journal interface as everyone else. Anyone with access to the server's database or backups can read the underlying data, so protect those files.
 
-From a Bash terminal, set the directory and replace the instance ID placeholder. The prompts below hide both password entries.
+### Join an existing household
+
+1. Ask the person running Hindsight for the journal's HTTPS address, your username and a one-time invitation code. Keep the code private. It expires after 48 hours.
+2. Connect to the home network and open the address on a permitted device. If the browser warns about the certificate, stop and ask the host operator to [check device trust](#connect-another-device).
+3. On the signed-out page, choose **Create account**. Paste the invitation code and choose a password of at least 15 characters. The invitation already identifies your username.
+4. Sign in with the supplied username and your new password. Choose **Open journal**. Your journal starts empty even if someone else has entries for today.
+
+On a shared computer, save your changes and **Sign out** before handing it over. Tabs in one browser profile share a session. Use separate profiles to stay signed in to two accounts at once.
+
+### Try the household pilot
+
+**This demo deletes its journal and certificates when you stop it.** Use invented entries. For a journal you want to keep, see [Run a persistent household](#run-a-persistent-household).
+
+Use the [native build prerequisites](#start-natively) plus Python 3 and OpenSSL. From the repository root, run
+
+```sh
+bash scripts/household-pilot.sh
+```
+
+Keep the terminal open and private. It prints the HTTPS address, a generated owner password and a member invitation. With Firefox and NSS `certutil` on a Linux desktop, the script opens a temporary profile that trusts the pilot certificate. Otherwise use a dedicated browser profile and the public certificate printed by the script.
+
+1. Sign in as `sample-owner`, choose **Open journal** and look for today's paper-kite note.
+2. Sign out and [join as a member](#join-an-existing-household) using the printed code and username `sample-member`. Save a different note for today.
+3. Sign out and return as `sample-owner`. Confirm the original note is still there and the member's note is absent.
+
+Press Ctrl+C in the terminal to end the demo. Each run creates a fresh household. After a [local build](#build-and-test), add `--use-build` to reuse the compiled program and frontend.
+
+### Connect another device
+
+The demo starts on the host alone. To test from another laptop or phone, stop the demo and start a fresh one with the host's private IPv4 address and a comma-separated list of permitted client addresses. Replace the placeholders and omit devices you don't need.
+
+```sh
+bash scripts/household-pilot.sh --lan HOST_IPV4 LAPTOP_IPV4,PHONE_IPV4
+```
+
+Use the printed journal address. Both HTTPS listeners accept the same list of devices, up to 16 addresses including the host. Keep port forwarding off. If a device's address changes, check the list before reconnecting.
+
+Transfer only the **public CA certificate** to the test device. Compare its SHA-256 fingerprint with the one printed on the host before trusting it. Never transfer the private key or the whole pilot directory. Prefer a dedicated browser profile. Remove temporary trust when the test ends. See [Apple's certificate trust instructions](https://support.apple.com/en-us/102390) for iPhone.
+
+For a persistent household, ask the operator for the public CA certificate and fingerprint for that installation. The demo certificate works only for its own run.
+
+### Connect Apple Health
+
+Install Health Auto Export on the iPhone and grant access to the measurements you want to sync. From your Hindsight account page, choose **Apple Health setup**. Scan the QR code or open the same page in Safari. The QR code contains the setup address. Sign in on the phone with the account that should receive the readings.
+
+Choose **Create iPhone connection** and review the settings in Health Auto Export, or choose **Set up manually**. Run a manual upload with the phone unlocked and the server running. Check the setup page and Track for the result. Use fictional data for a disposable pilot.
+
+The upload credential belongs to the account and device. Keep it private. **Replace iPhone connection** replaces the old credential. **Disconnect** revokes it. Scheduled uploads are optional. Background runs can be delayed, and the host must be awake to receive them.
+
+[Health Auto Export setup guide](https://help.healthyapps.dev/en/health-auto-export/automations/rest-api/) · [Automation link guide](https://help.healthyapps.dev/en/health-auto-export/automations/deep-link/)
+
+### Run a persistent household
+
+The operator manages the journal directory, certificates, invitations and backups. This is a manual native setup. The default Compose file and `scripts/start.sh` start standalone mode.
+
+1. [Build the application](#build-and-test). The commands below use `hindsight` for the built executable, normally `./backend/target/debug/hindsight` from the repository root. Keep the built frontend in place.
+2. Start with a [verified standalone snapshot](#local-storage-and-backups) containing journal data. Preparation requires a nonempty schema 7 source. Stop writing to the original before taking the final snapshot. Later changes to the original do not transfer to the copy.
+3. Prepare a new private directory outside the checkout. Replace the example paths and owner username. Keep the original snapshot. The command checks the copy and prints an instance ID. Record it separately and use it for all commands targeting this household.
+
+```sh
+hindsight --prepare-owner-journal /absolute/path/to/snapshot/journal.sqlite /absolute/path/to/new-directory sample-owner
+```
+
+The prepared owner starts pending and receives the existing journal. New members receive separate journals. If preparation fails, keep the source intact and retry in a fresh destination.
+
+Enroll the owner once in a private Bash terminal. Replace the prepared directory and instance ID below. Enter the same password twice, using at least 15 characters. The prompts hide your input. Hindsight stores an Argon2id verifier and refuses to overwrite an enrolled password.
 
 ```bash
 (
@@ -180,51 +255,63 @@ From a Bash terminal, set the directory and replace the instance ID placeholder.
 )
 ```
 
-### Preview household sign-in on loopback
-
-Use a prepared, enrolled rehearsal directory with fictional entries and its independently recorded instance ID. Provide a browser-trusted server certificate with an IP subject alternative name for `127.0.0.1`, its PEM chain and the matching PEM private key with permissions 0600. Keep these files outside the checkout. This example assumes your browser already trusts the issuing CA.
+Issue the first invitation in a private terminal. This enables account management in the prepared copy. Replace `PREPARED_DIRECTORY` with the directory created above and `INSTANCE_ID` with its recorded ID.
 
 ```sh
-hindsight --household-signin-preview /absolute/path/to/prepared-directory INSTANCE_ID \
-  /absolute/path/to/chain.pem /absolute/path/to/key.pem
+hindsight --issue-household-invite PREPARED_DIRECTORY INSTANCE_ID sample-member
 ```
 
-Run one preview at a time in a dedicated browser profile. HTTPS cookies for `127.0.0.1` are shared across ports. Open the printed HTTPS address on the same computer. Verify the connection is trusted before entering the rehearsal credentials. Sign in, reload to check the session and use **Sign out**. The preview runs on a fresh loopback port and serves the sign-in screen and session endpoints only. Stop it with Ctrl+C.
-
-### Rehearse member enrollment and recovery
-
-Start with a separate fictional rehearsal directory and enroll its staged owner first. Issuing the first invitation upgrades that prepared database for account management. The account preview changes account credentials in this directory and keeps sessions in memory.
+Start the full household server with the same directory on every restart. Supply a trusted PEM certificate chain with the host IPv4 address in its subject alternative names and a matching private key with permissions 0600. Choose distinct browser and upload ports. Include the host and permitted clients in `PEER_IPV4S`, separated by commas without spaces.
 
 ```sh
-hindsight --issue-household-invite /absolute/path/to/prepared-directory INSTANCE_ID sample-member
-hindsight --household-account-preview /absolute/path/to/prepared-directory INSTANCE_ID \
-  /absolute/path/to/chain.pem /absolute/path/to/key.pem
+hindsight --household-pilot PREPARED_DIRECTORY INSTANCE_ID \
+  CERT_PEM KEY_PEM HOST_IPV4:BROWSER_PORT UPLOAD_PORT PEER_IPV4S
 ```
 
-Give the login and one-time code to the intended tester privately. The tester opens the household home page while signed out, selects **Create account**, pastes the code and chooses a password, then signs in as `sample-member`. Invitations expire after 48 hours. Reissuing a code invalidates the previous one. Keep codes out of links, logs and shared terminal output.
+The executable prints the browser URL first and the upload endpoint second. Unlike the demo script, this command retains the prepared directory when stopped. Verify the owner's sign-in and a known entry before sharing the browser URL, username and code privately with the invited person. Keep codes out of URLs, logs and screenshots. A restart requires everyone to sign in again.
 
-Run the operator commands from a separate terminal while the preview is open:
+Keep the server on a stable private address. Plan for certificate renewal, automatic startup and [household backups](#back-up-a-household) on the host. The demo script does not configure these for a persistent journal.
+
+### Manage accounts
+
+Run operator commands in a separate private terminal against the same prepared directory. Repeat the invitation command with a new username for each member. Reissuing a pending invitation invalidates its previous code.
+
+For a forgotten password, issue a recovery code and give it privately to the account holder.
 
 ```sh
-hindsight --issue-household-reset /absolute/path/to/prepared-directory INSTANCE_ID sample-member
-hindsight --disable-household-member /absolute/path/to/prepared-directory INSTANCE_ID sample-member
+hindsight --issue-household-reset PREPARED_DIRECTORY INSTANCE_ID sample-member
 ```
 
-Exercise reset before disable. Reset codes expire after 30 minutes. The tester signs out, then uses **Recover access** to enter the new code and password. Redeeming a reset code or changing a password ends that account's existing sessions. Disabling the member also invalidates their codes and preserves their data. The preview has no journal or Apple Health routes.
+On the signed-out page choose **Forgot your password?** and enter the code and a new password within 30 minutes. Resetting or changing a password ends that account's existing sessions.
 
-### Try the household pilot
+To disable a member while retaining their journal, run
 
-From the Hindsight checkout, run `bash scripts/household-pilot.sh`. The command builds the locked project, creates a fictional journal, and prints the journal URL, owner password, and a one-use member invitation. Keep the terminal open. On Linux with Firefox and `certutil` installed, it opens a temporary Firefox profile with the pilot certificate already trusted. The pilot removes its temporary journal and certificates when it stops.
+```sh
+hindsight --disable-household-member PREPARED_DIRECTORY INSTANCE_ID sample-member
+```
 
-1. Sign in as `sample-owner` and open the journal. Track should show a paper-kite note for today.
-2. Sign out. Choose **Accept an invitation**, paste the member code and set a password. Sign in as `sample-member`. Today should be blank. Save a different note on the same date.
-3. Switch back to the owner and confirm the owner still sees the paper-kite note. Try this with two tabs and use Back after signing out.
-4. Open **Apple Health setup**. The QR opens the same setup page on an iPhone, where you sign in to the account receiving the readings. Create the connection and review its settings in Health Auto Export. The app also provides a manual setup option. For a phone rehearsal, use a test source you are comfortable sending to the disposable journal. [Health Auto Export setup guide](https://help.healthyapps.dev/en/health-auto-export/automations/rest-api/) · [Automation link guide](https://help.healthyapps.dev/en/health-auto-export/automations/deep-link/)
+### Back up a household
 
-The default pilot stays on the host laptop. To test from a second laptop or iPhone, stop that run and start with `bash scripts/household-pilot.sh --lan HOST_IPV4 LAPTOP_IPV4,IPHONE_IPV4`. Use addresses on the trusted home network and keep port forwarding off. The browser and upload listeners use separate ports and accept connections only from the listed peers and the server's own address. Verify the pilot CA fingerprint against the terminal before trusting the public certificate on a test device. Use an isolated browser profile where supported. On iPhone, remove the temporary trust after the rehearsal. Keep the host on the same address during the test. [Apple certificate trust instructions](https://support.apple.com/en-us/102390)
+Use an absolute path to a new directory under an existing private directory outside any Git checkout. The snapshot contains all members' journals and password verifiers. Protect it like the original database.
 
-The pilot runs alongside the existing single-user installation. It uses its own directory, certificate and listeners. The prepared directory and instance ID printed in the terminal can be used with the invitation, reset and disable commands above.
+```sh
+hindsight --snapshot-household PREPARED_DIRECTORY INSTANCE_ID NEW_DIRECTORY
+```
 
-Use `hindsight --snapshot-household PREPARED_DIRECTORY INSTANCE_ID NEW_DIRECTORY` to verify recovery into a new private directory outside the checkout. To rehearse a restore, start another isolated pilot pointing to that directory with the same independently recorded instance ID and fresh ports. The snapshot preserves both journals and their sign-in passwords. Issue new invitations and reconnect phones, since the copy removes outstanding setup and reset codes and upload credentials. Both directories remain available so you can return to the original rehearsal.
+To check recovery, run the full household command against `NEW_DIRECTORY` with the original instance ID and isolated ports. Use a separate browser profile because cookies for the same host can be shared across ports. Sign in, check a known day and restart the copy. Keep the original directory intact. The copy clears pending invitations, recovery codes and upload credentials. Reissue codes and reconnect phones if you switch to the restored copy.
+
+### Test account screens in isolation
+
+For development, use a fictional prepared directory with a trusted loopback certificate. Use the sign-in preview after owner enrollment and before issuing the first invitation. The account preview also allows invitation redemption and recovery after the first invitation is issued. Neither serves journal or upload routes. Run one at a time in a dedicated profile and stop it with Ctrl+C.
+
+```sh
+hindsight --household-signin-preview PREPARED_DIRECTORY INSTANCE_ID CERT_PEM KEY_PEM
+```
+
+```sh
+hindsight --household-account-preview PREPARED_DIRECTORY INSTANCE_ID CERT_PEM KEY_PEM
+```
+
+## Contributing
 
 Use invented data in tests, screenshots and bug reports. See [Contributing](CONTRIBUTING.md) for the branch and review workflow.
