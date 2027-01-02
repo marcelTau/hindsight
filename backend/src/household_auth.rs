@@ -1032,6 +1032,44 @@ mod tests {
             assert_eq!(events["events"][0]["id"], event);
             let again = journal_request(&app, "GET", day_api, browser, Value::Null, S::OK).await;
             assert_eq!(again["note"], note);
+            let endpoint = "/api/v1/habits/order";
+            for payload in [
+                json!({"id":foreign_habit,"after":null}),
+                json!({"id":habit,"after":foreign_habit}),
+            ] {
+                journal_request(
+                    &app,
+                    "PUT",
+                    endpoint,
+                    browser,
+                    payload,
+                    S::UNPROCESSABLE_ENTITY,
+                )
+                .await;
+            }
+            let extra = journal_request(
+                &app,
+                "POST",
+                "/api/v1/habits",
+                browser,
+                json!({"name":"Cut paper","start_day":day}),
+                S::OK,
+            )
+            .await;
+            let result = journal_request(
+                &app,
+                "PUT",
+                endpoint,
+                browser,
+                json!({"id":extra["id"],"after":null}),
+                S::OK,
+            )
+            .await;
+            assert_eq!(result["ids"], json!([extra["id"], habit]));
+            for path in [habits, &habit_options, trends] {
+                let view = journal_request(&app, "GET", path, browser, Value::Null, S::OK).await;
+                assert_eq!(view["habits"][0]["id"], extra["id"]);
+            }
         }
         let setup = "/api/v1/health-setup";
         journal_request(&app, "GET", setup, ("", ""), Value::Null, S::UNAUTHORIZED).await;

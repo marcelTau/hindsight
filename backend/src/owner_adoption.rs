@@ -176,6 +176,12 @@ async fn prepare_copy(
         .map(|&(name, _)| (name, if name == "steps" { "view" } else { "table" }))
         .collect();
     expected.push(("rating_scales", "table"));
+    let has_order = entities
+        .iter()
+        .any(|(name, kind)| name == "habit_order" && kind == "table");
+    if has_order {
+        expected.push(("habit_order", "table"));
+    }
     expected.sort_unstable();
     if !entities
         .iter()
@@ -187,6 +193,7 @@ async fn prepare_copy(
     for &(table, expected) in OWNED
         .iter()
         .chain(&[("rating_scales", "id, minimum, maximum")])
+        .chain(has_order.then_some(&("habit_order", "habit_id, position")))
     {
         let columns: Vec<String> =
             sqlx::query_scalar("SELECT name FROM pragma_table_xinfo(?, 'legacy') ORDER BY cid")
@@ -242,6 +249,25 @@ async fn prepare_copy(
         .execute(&mut *transaction)
         .await?;
     sqlx::raw_sql(ADOPT).execute(&mut *transaction).await?;
+    if has_order {
+        sqlx::query(include_str!("../migrations/009_habit_order.sql"))
+            .execute(&mut *transaction)
+            .await?;
+        sqlx::query(
+            "INSERT INTO main.habit_order SELECT habit_id, position FROM legacy.habit_order",
+        )
+        .execute(&mut *transaction)
+        .await?;
+        if !equal_rows(
+            &mut transaction,
+            "SELECT habit_id, position FROM main.habit_order",
+            "SELECT habit_id, position FROM legacy.habit_order",
+        )
+        .await?
+        {
+            return Err("habit order parity check failed".into());
+        }
+    }
     for &(table, columns) in OWNED {
         let adopted = format!("SELECT {columns} FROM main.{table} WHERE account_id = {OWNER_ID}");
         let legacy = format!("SELECT {columns} FROM legacy.{table}");

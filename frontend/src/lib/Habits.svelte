@@ -3,8 +3,7 @@
 </script>
 
 <script lang="ts">
-  import { habitOrder } from './habitOrder.ts'
-  import { onMount, tick, untrack } from 'svelte'
+  import { onMount, tick } from 'svelte'
   import { useJournalRequest } from './live.ts'
 
   import { label, shift, type Definition } from './journal.ts'
@@ -14,8 +13,8 @@
   type Habit = Definition & { checked: string[] }
   type List = { habits: Habit[] }
 
-  let { accountKey, day, drafts, busy, begin, finish }: {
-    accountKey?: string, day: string, drafts: Map<string, HabitDraft>, busy: boolean, begin: () => void, finish: () => void
+  let { day, drafts, busy, begin, finish }: {
+    day: string, drafts: Map<string, HabitDraft>, busy: boolean, begin: () => void, finish: () => void
   } = $props()
 
   let habits = $state<Habit[]>()
@@ -29,17 +28,26 @@
   const short = (date: string) => label(date, { day: 'numeric', month: 'short' })
   const current = $derived(habits?.find(item => item.id === draft?.id))
 
-  const order = untrack(() => habitOrder(accountKey))
   let drag = $state<{ pointer: number, from: number, to: number }>()
   let controls = $state<number>()
   let message = $state('')
 
   function move(from: number, to: number) {
     if (!habits || busy || draft || from === to || to < 0 || to >= habits.length) return
-    const [item] = habits.splice(from, 1)
-    habits.splice(to, 0, item)
-    message = item.name + ' moved to position ' + (to + 1) + ' of ' + habits.length + '.'
-    if (!order.save(habits)) message += ' Browser storage unavailable. Order is temporary.'
+    const rows = habits
+    const item = rows[from]
+    const after = to === 0 ? null : rows[to < from ? to - 1 : to].id
+    message = ''
+    write(async () => {
+      const { ids } = await request<{ ids: number[] }>('habits/order', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: item.id, after }),
+      })
+      const rank = new Map(ids.map((id, i) => [id, i]))
+      rows.sort((a, b) => (rank.get(a.id) ?? ids.length) - (rank.get(b.id) ?? ids.length))
+      message = item.name + ' moved to position ' + (rows.indexOf(item) + 1) + ' of ' + rows.length + '.'
+    }, 'Could not save the habit order. Try again.')
   }
 
   function point(event: PointerEvent) {
@@ -74,7 +82,7 @@
     start = monday
     error = ''
     try {
-      habits = order.apply((await request<List>('habits?start=' + start)).habits)
+      habits = (await request<List>('habits?start=' + start)).habits
     } catch {
       error = 'Could not load habits.'
     }
@@ -237,11 +245,11 @@
               <th scope="row">
                 <div class="line">
                   {#if habits.length > 1 && !draft}
-                    <button class="grip" disabled={busy} aria-label={'Move ' + item.name}
+                    <button class="grip" aria-disabled={busy} aria-label={'Move ' + item.name}
                       title="Drag to reorder, use arrow keys or click for controls"
                       aria-expanded={controls === item.id}
                       onpointerdown={event => {
-                        if (event.button !== 0 || !event.isPrimary || drag) return
+                        if (busy || event.button !== 0 || !event.isPrimary || drag) return
                         event.currentTarget.setPointerCapture(event.pointerId)
                         drag = { pointer: event.pointerId, from: index, to: index }
                       }}
@@ -251,7 +259,7 @@
                         if (drag?.pointer === event.pointerId) drag = undefined
                       }}
                       onclick={event => {
-                        if (!event.detail) toggle(item.id)
+                        if (!busy && !event.detail) toggle(item.id)
                       }}
                       onkeydown={event => {
                         if (event.key === 'Escape') drag = controls = undefined

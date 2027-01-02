@@ -175,8 +175,14 @@ async fn command_prepares_a_new_verified_copy_without_enabling_it() {
     let workspace = tempfile::tempdir().unwrap();
     let snapshot = workspace.path().join("backup #?%.sqlite");
     let journal = hindsight::open(&snapshot).await.unwrap();
+    sqlx::query(include_str!("../migrations/009_habit_order.sql"))
+        .execute(&journal)
+        .await
+        .unwrap();
     sqlx::raw_sql(
-        "INSERT INTO days(day, note, happiness) VALUES ('2030-01-02', 'Paper stars', 7);
+        "INSERT INTO habits VALUES (1,'Alpha','2030-01-01',NULL),(2,'Bravo','2030-01-01',NULL);
+         INSERT INTO habit_order VALUES (1,1),(2,0);
+         INSERT INTO days(day, note, happiness) VALUES ('2030-01-02', 'Paper stars', 7);
          INSERT INTO measurements(day, metric, amount, unit, source, state)
              VALUES ('2030-01-02', 'steps', 0, 'steps', 'sample', 'current');
          INSERT INTO events(id, kind, label, start_day)
@@ -214,6 +220,12 @@ async fn command_prepares_a_new_verified_copy_without_enabling_it() {
         .connect()
         .await
         .unwrap();
+    let ordered: Vec<i64> =
+        sqlx::query_scalar("SELECT habit_id FROM habit_order ORDER BY position")
+            .fetch_all(&mut copy)
+            .await
+            .unwrap();
+    assert_eq!(ordered, [2, 1]);
     let marker: (String, i64) =
         sqlx::query_as("SELECT instance_id, owner_id FROM household_instance")
             .fetch_one(&mut copy)

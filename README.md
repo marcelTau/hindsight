@@ -16,7 +16,7 @@ The last valid edit or upload wins for each daily measurement. This includes dec
 
 **Manage questions** lets you create, edit or permanently archive questions separately from saving the entry. **Browse answers** includes archived questions. Each response keeps the wording you picked, even if you correct the answer later. Select a date to open the day.
 
-Drag the handle beside a habit in Track to move its row. You can also tap the handle for Up and Down buttons or focus it and use the arrow keys. This browser remembers the order separately for each account when local storage is available.
+Drag the handle beside a habit in Track to move its row. You can also tap the handle for Up and Down buttons or focus it and use the arrow keys. Your journal remembers one order across weeks and devices. Weekly and Trends use that order too. New habits appear at the end. Moving a row leaves its dates and marks untouched.
 
 **Habits** start on the selected date by default. Choose an earlier **Start date** when creating a habit or use **Edit** and **Save habit** to extend it back. The start can only move earlier. Unticked active days count as No. Tick or untick a box in the weekly table to save it immediately. Use the week arrows to backfill earlier dates while keeping the current journal entry open. Select a column heading to open that date. A dash means the habit was inactive. Use **Edit** to rename a habit across all dates or archive it after the selected day. Existing marks remain editable.
 
