@@ -532,3 +532,49 @@ async fn writing_is_optional_atomic_and_keeps_each_question_version() {
         ])
     );
 }
+
+#[tokio::test]
+async fn one_habit_order_survives_reopen_and_date_filters() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("order.sqlite");
+    let pool = open(&file).await.unwrap();
+    let app = router(pool.clone());
+    let endpoint = "/api/v1/habits/order";
+    for name in ["Alpha", "Bravo", "Charlie"] {
+        create(&app, name).await;
+    }
+    send(&app, "PUT", "/api/v1/days/2026-03-23/habits/3", DONE, 200).await;
+    send(&app, "PATCH", FIRST, r#"{"end_day":"2026-03-25"}"#, 200).await;
+    for bad in [
+        r#"{"id":3}"#,
+        r#"{"id":3,"after":3}"#,
+        r#"{"id":3,"after":999}"#,
+    ] {
+        send(&app, "PUT", endpoint, bad, 422).await;
+    }
+    let moved = send(&app, "PUT", endpoint, r#"{"id":3,"after":null}"#, 200).await;
+    assert_eq!(moved["ids"], json!([3, 1, 2]));
+    pool.close().await;
+    let app = router(open(&file).await.unwrap());
+    create(&app, "Delta").await;
+    for path in [
+        LIST,
+        "/api/v1/habits?start=2026-03-23",
+        "/api/v1/analytics?start=2026-03-23&end=2026-03-31",
+    ] {
+        let body = get(&app, path).await;
+        let ids: Vec<_> = body["habits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["id"].as_i64().unwrap())
+            .collect();
+        assert_eq!(ids, [3, 1, 2, 4]);
+    }
+    assert_eq!(get(&app, LIST).await["habits"][0]["outcome"], "completed");
+    let later = get(&app, "/api/v1/habits?start=2026-04-06").await;
+    assert_eq!(later["habits"].as_array().unwrap().len(), 3);
+    assert_eq!(later["habits"][0]["id"], 3);
+    let moved = send(&app, "PUT", endpoint, r#"{"id":2,"after":4}"#, 200).await;
+    assert_eq!(moved["ids"], json!([3, 1, 4, 2]));
+}

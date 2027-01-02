@@ -16,6 +16,7 @@ use crate::{
 pub(super) fn routes() -> Router<Journal> {
     Router::new()
         .route("/api/v1/habits", get(week).post(create))
+        .route("/api/v1/habits/order", put(reorder))
         .route("/api/v1/habits/{id}", patch(update))
         .route("/api/v1/days/{day}/habits", get(read))
         .route("/api/v1/days/{day}/habits/{id}", put(record))
@@ -54,6 +55,90 @@ pub(super) fn definition(row: &SqliteRow) -> Result<Value, Error> {
         "start_day":row.try_get::<String,_>("start_day")?,
         "end_day":row.try_get::<Option<String>,_>("end_day")?
     }))
+}
+
+// Dates filter visibility only. Keep one order across the complete journal.
+async fn order(db: &mut SqliteConnection, scope: Scope) -> Result<Vec<i64>, Error> {
+    let query = match scope {
+        Scope::Legacy => sqlx::query_scalar(
+            "SELECT h.id FROM habits h LEFT JOIN habit_order p ON p.habit_id=h.id
+             ORDER BY p.position NULLS LAST, h.id",
+        ),
+        Scope::Household(account) => sqlx::query_scalar(
+            "SELECT h.id FROM habits h LEFT JOIN habit_order p ON p.habit_id=h.id
+             WHERE h.account_id=? ORDER BY p.position NULLS LAST, h.id",
+        )
+        .bind(account),
+    };
+    Ok(query.fetch_all(db).await?)
+}
+
+pub(super) async fn apply_order(
+    db: &mut SqliteConnection,
+    scope: Scope,
+    rows: &mut [Value],
+) -> Result<(), Error> {
+    if rows.len() < 2
+        || !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='habit_order')",
+        )
+        .fetch_one(&mut *db)
+        .await?
+    {
+        return Ok(());
+    }
+    let positions: std::collections::HashMap<_, _> = order(db, scope)
+        .await?
+        .into_iter()
+        .enumerate()
+        .map(|(rank, id)| (id, rank))
+        .collect();
+    rows.sort_by_key(|row| {
+        row["id"]
+            .as_i64()
+            .and_then(|id| positions.get(&id))
+            .copied()
+            .unwrap_or(usize::MAX)
+    });
+    Ok(())
+}
+
+async fn reorder(context: JournalContext, body: Body) -> Reply {
+    let body = fields(body, &["id", "after"])?;
+    let id = body["id"].as_i64().ok_or_else(|| invalid("id"))?;
+    let after = body.get("after").ok_or_else(|| invalid("after"))?;
+    let (mut tx, scope) = context.write().await?;
+    sqlx::query(include_str!("../migrations/009_habit_order.sql"))
+        .execute(&mut *tx)
+        .await?;
+    // Only move IDs resolved inside this session's write transaction.
+    let mut ids = order(&mut tx, scope).await?;
+    let from = ids
+        .iter()
+        .position(|&v| v == id)
+        .ok_or_else(|| invalid("id"))?;
+    ids.remove(from);
+    let to = if after.is_null() {
+        0
+    } else {
+        let previous = after.as_i64().ok_or_else(|| invalid("after"))?;
+        ids.iter()
+            .position(|&v| v == previous)
+            .ok_or_else(|| invalid("after"))?
+            + 1
+    };
+    ids.insert(to, id);
+    sqlx::query(
+        "INSERT INTO habit_order(habit_id,position)
+         SELECT value,key FROM json_each(?) WHERE true
+         ON CONFLICT(habit_id) DO UPDATE SET position=excluded.position
+         WHERE habit_order.position<>excluded.position",
+    )
+    .bind(json!(ids).to_string())
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Json(json!({"ids": ids})))
 }
 
 async fn create(context: JournalContext, body: Body) -> Reply {
@@ -177,7 +262,7 @@ async fn list(db: &mut SqliteConnection, scope: Scope, day: &str) -> Reply {
         )
         .bind(account_id),
     };
-    let rows = query.bind(day).fetch_all(db).await?;
+    let rows = query.bind(day).fetch_all(&mut *db).await?;
     let mut habits = Vec::new();
     for row in rows {
         let mut item = definition(&row)?;
@@ -185,6 +270,7 @@ async fn list(db: &mut SqliteConnection, scope: Scope, day: &str) -> Reply {
         item["outcome"] = json!(row.try_get::<Option<String>, _>("outcome")?);
         habits.push(item);
     }
+    apply_order(db, scope, &mut habits).await?;
     Ok(Json(json!({"day":day,"habits":habits})))
 }
 
@@ -232,7 +318,6 @@ async fn week(context: JournalContext, Query(params): Query<Vec<(String, String)
         .bind(&dates[6])
         .fetch_all(&mut *tx)
         .await?;
-    tx.commit().await?;
     let mut habits = Vec::new();
     for group in rows.chunk_by(|a, b| a.get::<i64, _>("id") == b.get::<i64, _>("id")) {
         let mut item = definition(&group[0])?;
@@ -243,6 +328,8 @@ async fn week(context: JournalContext, Query(params): Query<Vec<(String, String)
         item["checked"] = json!(checked);
         habits.push(item);
     }
+    apply_order(&mut tx, scope, &mut habits).await?;
+    tx.commit().await?;
     Ok(Json(json!({"habits":habits})))
 }
 

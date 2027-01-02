@@ -67,12 +67,14 @@ async fn read(context: JournalContext, uri: Uri) -> Reply {
         .bind(&last)
         .bind(account),
     };
-    let habits = habit_query
+    let mut habits = habit_query
         .fetch_all(&mut *tx)
         .await?
         .iter()
         .map(habits::definition)
         .collect::<Result<Vec<_>, _>>()?;
+
+    habits::apply_order(&mut tx, scope, &mut habits).await?;
 
     let happiness_query = match scope {
         Scope::Legacy => sqlx::query_as::<_, (String, i32)>(
